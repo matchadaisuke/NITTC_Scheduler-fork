@@ -126,6 +126,7 @@ fun SettingsScreen(
     onSaveSchedulePreset: (String) -> Unit = {},
     onApplySchedulePreset: (String) -> Unit = {},
     onDeleteSchedulePreset: (String) -> Unit = {},
+    onUpdateSchedulePresetCalendarRule: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onUpdateLessonNotificationCustomization: (LessonNotificationCustomization) -> Unit = {},
     onToggleLocalAi: (Boolean) -> Unit,
     onToggleNaturalLanguageTaskAdd: (Boolean) -> Unit = {},
@@ -178,6 +179,7 @@ fun SettingsScreen(
             onSaveSchedulePreset = onSaveSchedulePreset,
             onApplySchedulePreset = onApplySchedulePreset,
             onDeleteSchedulePreset = onDeleteSchedulePreset,
+            onUpdateSchedulePresetCalendarRule = onUpdateSchedulePresetCalendarRule,
             onUpdateLessonNotificationCustomization = onUpdateLessonNotificationCustomization,
             onToggleLocalAi = onToggleLocalAi,
             onToggleNaturalLanguageTaskAdd = onToggleNaturalLanguageTaskAdd,
@@ -723,7 +725,8 @@ fun SettingsScreen(
             onToggleSaturdayClasses = onToggleSaturdayClasses,
             onSaveSchedulePreset = onSaveSchedulePreset,
             onApplySchedulePreset = onApplySchedulePreset,
-            onDeleteSchedulePreset = onDeleteSchedulePreset
+            onDeleteSchedulePreset = onDeleteSchedulePreset,
+            onUpdateSchedulePresetCalendarRule = onUpdateSchedulePresetCalendarRule
         )
 
         // ── 通知設定（種類ごとの個別ページ）──────────────────────
@@ -847,6 +850,8 @@ fun SettingsScreen(
                     )
                 }
             }
+            // Issue #4: カレンダーから登校日・休日を自動判定
+            CalendarDayOverrideSettingsContent()
         }
 
         // ── 上級者向け機能 ──────────────────────────────────────────

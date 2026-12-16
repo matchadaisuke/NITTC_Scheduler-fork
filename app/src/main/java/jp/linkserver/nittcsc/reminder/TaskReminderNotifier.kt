@@ -6,7 +6,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import jp.linkserver.nittcsc.MainActivity
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.AppDatabase
@@ -107,8 +106,9 @@ internal object TaskReminderNotifier {
             ReminderDebug.log(
                 "notification notify called source=$source taskId=${task.id} notificationId=$notificationId"
             )
-            val posted = NotificationManagerCompat.from(appContext)
-                .notifyIfAllowed(appContext, notificationId, notification)
+            val posted = LatestReminderNotification.notifyReminder(
+                appContext, "task:${task.id}:MANUAL", null, notificationId, notification
+            )
             if (!posted) {
                 ReminderDebug.log(
                     "notification notify rejected source=$source taskId=${task.id} " +

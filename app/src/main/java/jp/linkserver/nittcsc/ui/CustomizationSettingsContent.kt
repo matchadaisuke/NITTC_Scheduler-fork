@@ -1,6 +1,8 @@
 package jp.linkserver.nittcsc.ui
 
+import android.Manifest
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +24,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,7 +56,12 @@ import jp.linkserver.nittcsc.data.LessonNotificationTrigger
 import jp.linkserver.nittcsc.data.SettingsEntity
 import jp.linkserver.nittcsc.data.lessonNotificationCustomization
 import jp.linkserver.nittcsc.data.schedulePresets
+import jp.linkserver.nittcsc.calendar.CalendarScheduleAutoSwitch
+import jp.linkserver.nittcsc.logic.validateCalendarRulePattern
 import jp.linkserver.nittcsc.sync.CloudFileSyncManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 
 @Composable
@@ -60,7 +70,8 @@ internal fun CustomizationScheduleSettingsContent(
     onToggleSaturdayClasses: (Boolean) -> Unit,
     onSaveSchedulePreset: (String) -> Unit,
     onApplySchedulePreset: (String) -> Unit,
-    onDeleteSchedulePreset: (String) -> Unit
+    onDeleteSchedulePreset: (String) -> Unit,
+    onUpdateSchedulePresetCalendarRule: (String, String, Boolean) -> Unit = { _, _, _ -> }
 ) {
     settings ?: return
     val presets = settings.schedulePresets()
@@ -111,7 +122,88 @@ internal fun CustomizationScheduleSettingsContent(
                 Text("現在の時程を保存")
             }
 
-            presets.forEach { preset ->
+            val calendarContext = LocalContext.current
+            val calendarScope = rememberCoroutineScope()
+            // Issue #8 だけ使う人向けに、この欄から READ_CALENDAR のみ許可できる。
+            var hasCalendarPermission by remember {
+                mutableStateOf(
+                    jp.linkserver.nittcsc.calendar.CalendarDayEventReader
+                        .hasPermission(calendarContext)
+                )
+            }
+            val calendarPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                hasCalendarPermission = granted
+                if (granted) {
+                    // 許可直後に1回判定して、次回復帰まで待たせない。
+                    calendarScope.launch {
+                        CalendarScheduleAutoSwitch.checkToday(calendarContext)
+                    }
+                }
+            }
+            val calendarLifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(calendarLifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        hasCalendarPermission =
+                            jp.linkserver.nittcsc.calendar.CalendarDayEventReader
+                                .hasPermission(calendarContext)
+                    }
+                }
+                calendarLifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { calendarLifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            fun saveCalendarRule(id: String, pattern: String, isDefault: Boolean) {
+                val error = validateCalendarRulePattern(pattern)
+                if (error != null) {
+                    Toast.makeText(
+                        calendarContext,
+                        calendarContext.getString(
+                            when (error) {
+                                "too_long" -> R.string.msg_calendar_day_override_pattern_too_long
+                                "matches_empty" -> R.string.msg_calendar_pattern_matches_empty
+                                else -> R.string.msg_calendar_day_override_invalid_pattern
+                            }
+                        ),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+                onUpdateSchedulePresetCalendarRule(id, pattern, isDefault)
+            }
+            if (presets.isNotEmpty() && !hasCalendarPermission) {
+                Text(
+                    stringResource(R.string.schedule_preset_calendar_permission_missing),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                OutlinedButton(
+                    onClick = {
+                        calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                    }
+                ) {
+                    Text(stringResource(R.string.btn_calendar_day_override_grant_permission))
+                }
+            }
+            if (presets.any { it.calendarPattern.isNotBlank() } &&
+                presets.none { it.isCalendarDefault }
+            ) {
+                Text(
+                    stringResource(R.string.schedule_preset_calendar_no_default_warning),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            Text(
+                stringResource(R.string.schedule_preset_calendar_auto_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            presets.forEach { preset -> key(preset.id) {
+                var calendarPattern by remember(preset.id, preset.calendarPattern) {
+                    mutableStateOf(preset.calendarPattern)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -132,7 +224,44 @@ internal fun CustomizationScheduleSettingsContent(
                         Text("削除")
                     }
                 }
-            }
+                OutlinedTextField(
+                    value = calendarPattern,
+                    onValueChange = { calendarPattern = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.schedule_preset_calendar_pattern_label)) },
+                    placeholder = { Text(stringResource(R.string.schedule_preset_calendar_pattern_placeholder)) },
+                    singleLine = true
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        stringResource(R.string.schedule_preset_calendar_default),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Switch(
+                        checked = preset.isCalendarDefault,
+                        onCheckedChange = { checked ->
+                            saveCalendarRule(preset.id, calendarPattern, checked)
+                        }
+                    )
+                }
+                if (calendarPattern.trim() != preset.calendarPattern) {
+                    OutlinedButton(
+                        onClick = {
+                            saveCalendarRule(
+                                preset.id, calendarPattern, preset.isCalendarDefault
+                            )
+                        }
+                    ) {
+                        Text(stringResource(R.string.schedule_preset_calendar_save_rule))
+                    }
+                }
+                HorizontalDivider()
+            } }
         }
     }
 }

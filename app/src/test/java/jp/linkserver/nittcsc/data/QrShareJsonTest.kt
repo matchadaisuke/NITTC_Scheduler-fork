@@ -43,6 +43,17 @@ class QrShareJsonTest {
         assertFalse(json.contains("calendarEventId"))
     }
 
+    @Test fun roundTripsSaturdayLessonAndOverride() {
+        // 土曜授業（dayOfWeek=6）は通常の時間割行として生成されるため、共有でも弾かない。
+        val data = payload().copy(
+            lessons = payload().lessons.map { it.copy(dayOfWeek = 6) },
+            dayTypes = listOf(DayTypeEntity(date, DayType.B, 6, DayType.A))
+        )
+        val read = QrShareJson.decode(QrShareJson.encode(data))
+        assertEquals(6, read.lessons.single().dayOfWeek)
+        assertEquals(6, read.dayTypes.single().overrideLessonDayOfWeek)
+    }
+
     @Test fun distinguishesUnselectedFromSelectedEmptyDataset() {
         val json = QrShareJson.encode(payload().copy(sections = setOf(QrShareSection.NOTES), notes = emptyList()))
         val root = JSONObject(json)

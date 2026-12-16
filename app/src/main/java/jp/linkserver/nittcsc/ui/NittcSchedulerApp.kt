@@ -2044,6 +2044,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     onSaveSchedulePreset = viewModel::saveSchedulePreset,
                     onApplySchedulePreset = viewModel::applySchedulePreset,
                     onDeleteSchedulePreset = viewModel::deleteSchedulePreset,
+                    onUpdateSchedulePresetCalendarRule = viewModel::updateSchedulePresetCalendarRule,
                     onUpdateLessonNotificationCustomization = viewModel::updateLessonNotificationCustomization,
                     onUpdateScheduleSettings = viewModel::updateScheduleSettingsSilently,
                     onUpdateExamTimetableSettings = viewModel::updateExamTimetableSettings,
@@ -3484,7 +3485,10 @@ internal fun OutputScreen(
     val scope = rememberCoroutineScope()
     val useExpressiveDesign = LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE
     val today = if (useExpressiveDesign) rememberCurrentDate() else LocalDate.now()
-    val saturdayClassesEnabled = state.settings?.enableSaturdayClasses == true
+    // Issue #4: カレンダー判定が効いている間は、土曜授業設定がオフでも
+    // 登校信号のある土曜を表示対象にする。
+    val saturdayClassesEnabled = state.settings?.enableSaturdayClasses == true ||
+        state.calendarDayOverrideActive
     val defaultWeekFocusDate = remember(today, saturdayClassesEnabled) {
         when {
             today.dayOfWeek == DayOfWeek.SUNDAY -> today.plusDays(1)

@@ -187,9 +187,142 @@ class CloudSyncExecutionTest {
     }
 
     @Test
+    fun preNotificationSyncRunsFiveMinutesBeforeNotification() {
+        val now = 1_000_000L
+        val trigger = now + 60 * 60_000L
+        assertEquals(trigger - PRE_NOTIFICATION_SYNC_LEAD_MS, preNotificationSyncAt(trigger, now))
+    }
+
+    @Test
+    fun preNotificationSyncIsSkippedWhenLeadTimeAlreadyPassed() {
+        val now = 1_000_000L
+        // 通知まで5分未満なら事前確認は作らない（定刻の同時同期に任せ、即時アラーム連鎖を避ける）。
+        assertNull(preNotificationSyncAt(now + PRE_NOTIFICATION_SYNC_LEAD_MS, now))
+        assertNull(preNotificationSyncAt(now + 60_000L, now))
+        assertNull(preNotificationSyncAt(now - 60_000L, now))
+    }
+
+    @Test
+    fun onlyEarliestPreNotificationSyncIsKept() {
+        val now = 1_000_000L
+        // 未登録・期限切れなら登録する。
+        assertTrue(shouldReplacePreNotificationSync(0L, now + 10_000L, now))
+        assertTrue(shouldReplacePreNotificationSync(now - 1L, now + 10_000L, now))
+        // 既存より早い候補だけが置き換える。遅い候補・過去の候補は無視する。
+        assertTrue(shouldReplacePreNotificationSync(now + 20_000L, now + 10_000L, now))
+        assertFalse(shouldReplacePreNotificationSync(now + 10_000L, now + 20_000L, now))
+        assertFalse(shouldReplacePreNotificationSync(0L, now, now))
+    }
+
+    @Test
+    fun syncFollowUpOnlyWhenDirtyRemainsAfterSuccess() {
+        // KEEP集約で捨てられた実行中の変更だけを追加1回で拾う。
+        assertTrue(shouldEnqueueSyncFollowUp(CloudSyncDisposition.SUCCESS, localDirty = true))
+        assertFalse(shouldEnqueueSyncFollowUp(CloudSyncDisposition.SUCCESS, localDirty = false))
+        // RETRY はWork自身のバックオフ、PERMANENT_FAILURE は利用者操作待ち。
+        assertFalse(shouldEnqueueSyncFollowUp(CloudSyncDisposition.RETRY, localDirty = true))
+        assertFalse(
+            shouldEnqueueSyncFollowUp(CloudSyncDisposition.PERMANENT_FAILURE, localDirty = true)
+        )
+    }
+
+    @Test
+    fun syncFollowUpPicksUpRequestArrivedWhileRunningEvenWithoutDirty() {
+        // 実行中に来たプル要求（ノード変更・通知時同期）は dirty でなくても拾う。
+        assertTrue(
+            shouldEnqueueSyncFollowUp(
+                disposition = CloudSyncDisposition.SUCCESS,
+                localDirty = false,
+                configured = true,
+                pendingRequest = true,
+                followUpDepth = 0
+            )
+        )
+        assertFalse(
+            shouldEnqueueSyncFollowUp(
+                disposition = CloudSyncDisposition.SUCCESS,
+                localDirty = false,
+                configured = true,
+                pendingRequest = false,
+                followUpDepth = 0
+            )
+        )
+        // リモートが直った可能性があるため、恒久失敗でも実行中要求は1回だけ試す。
+        assertTrue(
+            shouldEnqueueSyncFollowUp(
+                disposition = CloudSyncDisposition.PERMANENT_FAILURE,
+                localDirty = false,
+                configured = true,
+                pendingRequest = true,
+                followUpDepth = 0
+            )
+        )
+    }
+
+    @Test
+    fun syncFollowUpDoesNotChainWhenUnconfiguredOrDepthCapped() {
+        // 未設定SUCCESS＋dirty残存で無限連鎖しない。
+        assertFalse(
+            shouldEnqueueSyncFollowUp(
+                disposition = CloudSyncDisposition.SUCCESS,
+                localDirty = true,
+                configured = false,
+                pendingRequest = true,
+                followUpDepth = 0
+            )
+        )
+        // 深度上限に達したら積まない（定期同期・次の要求に任せる）。
+        assertFalse(
+            shouldEnqueueSyncFollowUp(
+                disposition = CloudSyncDisposition.SUCCESS,
+                localDirty = true,
+                configured = true,
+                pendingRequest = true,
+                followUpDepth = MAX_SYNC_FOLLOW_UP_DEPTH
+            )
+        )
+    }
+
+    @Test
+    fun syncFollowUpWaitsForWorkRetryUnlessRetryExhausted() {
+        // RETRY中はWork自身の再試行が最新状態を読むため積まない。
+        assertFalse(
+            shouldEnqueueSyncFollowUp(
+                disposition = CloudSyncDisposition.RETRY,
+                localDirty = true,
+                configured = true,
+                pendingRequest = true,
+                followUpDepth = 0,
+                retryExhausted = false
+            )
+        )
+        // 再試行を使い切ったら、要求を捨てないよう1回だけ積む。
+        assertTrue(
+            shouldEnqueueSyncFollowUp(
+                disposition = CloudSyncDisposition.RETRY,
+                localDirty = false,
+                configured = true,
+                pendingRequest = true,
+                followUpDepth = 0,
+                retryExhausted = true
+            )
+        )
+    }
+
+    @Test
     fun incompatibleSyncPayloadIsDroppedSoSnapshotSyncCanContinue() {
         val old = CloudRemoteSnapshot(1L, "d", "{}", org.json.JSONObject().put("syncProtocolVersion", 1), "c")
         assertNull(old.withoutIncompatibleSyncPayload().syncPayload)
+        // 直前の旧版(4)も同様に破棄され、スナップショット(payload)同期で読める。
+        val previous = CloudRemoteSnapshot(
+            1L, "d", "{}",
+            org.json.JSONObject().put(
+                "syncProtocolVersion",
+                jp.linkserver.nittcsc.data.CURRENT_SYNC_PROTOCOL_VERSION - 1
+            ),
+            "c"
+        )
+        assertNull(previous.withoutIncompatibleSyncPayload().syncPayload)
         val current = CloudRemoteSnapshot(
             1L, "d", "{}",
             org.json.JSONObject().put("syncProtocolVersion", jp.linkserver.nittcsc.data.CURRENT_SYNC_PROTOCOL_VERSION),

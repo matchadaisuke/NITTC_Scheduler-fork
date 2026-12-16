@@ -16,7 +16,9 @@ internal class SchedulerDataTransfer(
     private val dao: SchedulerDao = db.schedulerDao()
 
     private companion object {
-        const val CURRENT_EXPORT_VERSION = 19
+        // 時程プリセットへの calendarPattern / isCalendarDefault 追加に伴い 19 -> 20。
+        // 旧版(<=19)の読み込みは importAllData がそのまま受け付ける（欠落キーは既定値）。
+        const val CURRENT_EXPORT_VERSION = 20
         const val MIN_SUPPORTED_IMPORT_VERSION = 1
         const val DATASET_TASKS = SchedulerRepository.DATASET_TASKS
         const val DATASET_PLANS = SchedulerRepository.DATASET_PLANS
@@ -460,7 +462,19 @@ internal class SchedulerDataTransfer(
         return root
     }
 
-    suspend fun applySyncPayload(payload: org.json.JSONObject) = db.withTransaction {
+    /**
+     * 同期ペイロードを1トランザクションで適用する。
+     * 戻り値は隔離した（取り込まなかった）不正な時間割行の件数。
+     * 不正行が1件あるだけで全体が失敗し、次回も同じリモートで失敗し続ける
+     * （連鎖）ことを避けるため、不正行だけを隔離して残りは適用する。
+     *
+     * ただし隔離が起きたパーティションでは「ペイロードに無い行＝削除された行」と
+     * 信頼できない（年度・学期不一致で全行隔離されると空の時間割になる）。
+     * そのため隔離時は、正常行で上書きされない既存ローカル行を保持し、
+     * 空になった内容が他端末へ伝播しないようにする（呼び出し側は隔離件数を
+     * 見て、保持した内容を再アップロードしてリモートを回復させる）。
+     */
+    suspend fun applySyncPayload(payload: org.json.JSONObject): Int = db.withTransaction {
         requireCurrentSyncProtocol(payload)
         val settings = dao.getSettings()
         require(
@@ -469,38 +483,29 @@ internal class SchedulerDataTransfer(
         ) { "後期開始日の設定が端末間で異なります。両方の端末で同じ日付を設定してください。" }
         val touchedDatasets = mutableSetOf<String>()
 
+        var quarantinedLessonRows = 0
         payload.lessonPartitionKeys().sorted().forEach { key ->
             val partition = checkNotNull(lessonSyncPartition(key))
-            val arr = payload.getJSONArray(key)
-            val importedLessons = mutableListOf<LessonEntity>()
-            for (i in 0 until arr.length()) {
-                val obj = requireNotNull(arr.optJSONObject(i)) { "時間割の同期データが不正です。" }
-                require(obj.optInt("academicYear") == partition.academicYear &&
-                    obj.optString("timetableTerm") == partition.term.name
-                ) { "時間割の年度・学期が一致しません。" }
-                require(obj.optInt("dayOfWeek") in 1..5 && obj.optInt("slotIndex") in 0..11) {
-                    "時間割の曜日・時限が不正です。"
-                }
-                importedLessons += LessonEntity(
-                    academicYear = partition.academicYear,
-                    timetableTerm = partition.term,
-                    dayOfWeek = obj.optInt("dayOfWeek"),
-                    slotIndex = obj.optInt("slotIndex"),
-                    mode = runCatching { LessonMode.valueOf(obj.optString("mode", "WEEKLY")) }.getOrElse { LessonMode.WEEKLY },
-                    weeklySubject = obj.optString("weeklySubject", ""),
-                    weeklyTeacher = obj.optString("weeklyTeacher", ""),
-                    weeklyLocation = obj.optString("weeklyLocation", "").takeIf { it.isNotBlank() },
-                    aSubject = obj.optString("aSubject", ""),
-                    aTeacher = obj.optString("aTeacher", ""),
-                    aLocation = obj.optString("aLocation", "").takeIf { it.isNotBlank() },
-                    bSubject = obj.optString("bSubject", ""),
-                    bTeacher = obj.optString("bTeacher", ""),
-                    bLocation = obj.optString("bLocation", "").takeIf { it.isNotBlank() }
-                )
-            }
+            val parsed = parseSyncLessons(payload.getJSONArray(key), partition)
+            quarantinedLessonRows += parsed.quarantinedCount
             touchedDatasets += key
+            // 隔離時は削除前に既存行を退避し、上書きされない行を保持する。
+            // 全行隔離（年度不一致など）でも既存パーティションは消えない。
+            val existing = if (parsed.quarantinedCount > 0) {
+                dao.getLessonsOnce().filter {
+                    it.academicYear == partition.academicYear &&
+                        it.timetableTerm == partition.term
+                }
+            } else {
+                emptyList()
+            }
+            val lessonsToStore = mergeImportedLessonsPreservingExistingOnQuarantine(
+                existing = existing,
+                imported = parsed.lessons,
+                quarantinedCount = parsed.quarantinedCount
+            )
             dao.deleteLessonsForPartition(partition.academicYear, partition.term)
-            importedLessons.forEach { dao.upsertLesson(it) }
+            lessonsToStore.forEach { dao.upsertLesson(it) }
         }
 
         payload.optJSONArray(DATASET_LONG_BREAKS)?.let { arr ->
@@ -521,7 +526,12 @@ internal class SchedulerDataTransfer(
                 val obj = arr.optJSONObject(i) ?: continue
                 val date = runCatching { java.time.LocalDate.parse(obj.optString("date")) }.getOrNull() ?: continue
                 val dayType = runCatching { DayType.valueOf(obj.optString("dayType", "A")) }.getOrElse { DayType.A }
-                val overrideDow = if (obj.has("overrideLessonDayOfWeek")) obj.optInt("overrideLessonDayOfWeek") else null
+                // 表示側 DayOfWeek.of() が例外を投げないよう 1..6 のみ受け付ける。
+                val overrideDow = if (obj.has("overrideLessonDayOfWeek")) {
+                    obj.optInt("overrideLessonDayOfWeek").takeIf { it in 1..6 }
+                } else {
+                    null
+                }
                 val overrideDt = if (obj.has("overrideLessonDayType")) runCatching { DayType.valueOf(obj.optString("overrideLessonDayType")) }.getOrNull() else null
                 val holidaySpecialLabel = if (obj.has("holidaySpecialLabel")) runCatching {
                     HolidaySpecialLabel.valueOf(obj.optString("holidaySpecialLabel"))
@@ -611,7 +621,7 @@ internal class SchedulerDataTransfer(
                 val obj = arr.optJSONObject(i) ?: continue
                 val date = runCatching { java.time.LocalDate.parse(obj.optString("date")) }.getOrNull() ?: continue
                 val slotIndex = obj.optInt("slotIndex", -1)
-                if (slotIndex < 0) continue
+                if (slotIndex !in 0..11) continue
                 dao.upsertCancelledLesson(CancelledLessonEntity(
                     date = date,
                     slotIndex = slotIndex,
@@ -628,7 +638,7 @@ internal class SchedulerDataTransfer(
                 val date = runCatching { java.time.LocalDate.parse(obj.optString("date")) }.getOrNull() ?: continue
                 val slotIndex = obj.optInt("slotIndex", -1)
                 val subject = obj.optString("subject", "").trim()
-                if (slotIndex < 0 || subject.isBlank()) continue
+                if (slotIndex !in 0..11 || subject.isBlank()) continue
                 dao.upsertChangedLesson(
                     ChangedLessonEntity(
                         date = date,
@@ -650,7 +660,7 @@ internal class SchedulerDataTransfer(
                 val date = runCatching { java.time.LocalDate.parse(obj.optString("date")) }.getOrNull() ?: continue
                 val slotIndex = obj.optInt("slotIndex", -1)
                 val text = obj.optString("text", "").trim()
-                if (slotIndex < 0 || text.isBlank()) continue
+                if (slotIndex !in 0..11 || text.isBlank()) continue
                 dao.upsertLessonNote(
                     LessonNoteEntity(
                         date = date,
@@ -709,6 +719,7 @@ internal class SchedulerDataTransfer(
         } else if (touchedDatasets.isNotEmpty()) {
             repository.touchSyncDatasetMeta(*touchedDatasets.toTypedArray())
         }
+        quarantinedLessonRows
     }
 
     suspend fun importAllData(json: String, requireSettings: Boolean = false) {
@@ -823,11 +834,20 @@ internal class SchedulerDataTransfer(
         val importedAcademicYear = settingsEntity?.activeAcademicYear
             ?: academicYearForDate(LocalDate.now())
         val lessonEntities = mutableListOf<LessonEntity>()
+        var quarantinedImportLessonRows = 0
         normalizedRoot.optJSONArray("lessons")?.let { arr ->
             for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val dayOfWeek = obj.getInt("dayOfWeek")
-                val slotIndex = obj.getInt("slotIndex")
+                val obj = arr.optJSONObject(i)
+                val dayOfWeek = obj?.optInt("dayOfWeek", -1) ?: -1
+                val slotIndex = obj?.optInt("slotIndex", -1) ?: -1
+                // 土曜(6)は正当。表現できない曜日・時限は取り込まず隔離する。
+                // ここで通すと同期ペイロードへ再出力され、統合失敗の原因になる。
+                // 隔離が起きた場合は後段で既存ローカル行を保持し、全行隔離で
+                // 時間割が空になって他端末へ伝播することを防ぐ。
+                if (obj == null || !isValidSyncLessonPosition(dayOfWeek, slotIndex)) {
+                    quarantinedImportLessonRows++
+                    continue
+                }
                 lessonEntities += LessonEntity(
                     id = 0,
                     academicYear = obj.optInt("academicYear", importedAcademicYear)
@@ -957,7 +977,7 @@ internal class SchedulerDataTransfer(
                 try {
                     val date = LocalDate.parse(obj.getString("date"))
                     val slotIndex = obj.getInt("slotIndex")
-                    if (slotIndex < 0) continue
+                    if (slotIndex !in 0..11) continue
                     cancelledLessonEntities += CancelledLessonEntity(
                         date = date,
                         slotIndex = slotIndex,
@@ -975,7 +995,7 @@ internal class SchedulerDataTransfer(
                     val date = LocalDate.parse(obj.getString("date"))
                     val slotIndex = obj.getInt("slotIndex")
                     val subject = obj.optString("subject", "").trim()
-                    if (slotIndex < 0 || subject.isBlank()) continue
+                    if (slotIndex !in 0..11 || subject.isBlank()) continue
                     changedLessonEntities += ChangedLessonEntity(
                         date = date,
                         slotIndex = slotIndex,
@@ -996,7 +1016,7 @@ internal class SchedulerDataTransfer(
                     val date = LocalDate.parse(obj.getString("date"))
                     val slotIndex = obj.getInt("slotIndex")
                     val text = obj.optString("text", "").trim()
-                    if (slotIndex < 0 || text.isBlank()) continue
+                    if (slotIndex !in 0..11 || text.isBlank()) continue
                     lessonNoteEntities += LessonNoteEntity(
                         date = date,
                         slotIndex = slotIndex,
@@ -1047,10 +1067,20 @@ internal class SchedulerDataTransfer(
         db.withTransaction {
             settingsEntity?.let { dao.upsertSettings(it) }
 
+            // 隔離行がある取り込みでは「無い行＝削除」と信頼できないため、
+            // 正常行で上書きされない既存行を保持する（全行隔離でも消えない）。
+            // 隔離が無ければ従来どおり全置換し、削除も反映される。
+            val lessonsToStore = mergeImportedLessonsPreservingExistingOnQuarantine(
+                existing = if (quarantinedImportLessonRows > 0) {
+                    dao.getLessonsOnce()
+                } else {
+                    emptyList()
+                },
+                imported = lessonEntities,
+                quarantinedCount = quarantinedImportLessonRows
+            )
             dao.deleteAllLessons()
-            if (lessonEntities.isNotEmpty()) {
-                lessonEntities.forEach { dao.upsertLesson(it) }
-            }
+            lessonsToStore.forEach { dao.upsertLesson(it) }
             repository.ensureLessonRows()
 
             dao.deleteAllLongBreaks()
@@ -1268,4 +1298,79 @@ internal class SchedulerDataTransfer(
             root.put("lessonNotificationExclusions", org.json.JSONArray())
         }
     }
+}
+
+/**
+ * 同期で表現できる時間割の位置か。
+ * 曜日は月(1)〜土(6)。土曜授業が無効でも [SchedulerRepository.ensureLessonRows] は
+ * 土曜行を常に生成して同期ペイロードへ含めるため、6を不正とすると
+ * 競合マージが必ず失敗し、同じリモートで失敗が連鎖する（Issue #5/#7）。
+ * 日曜(7)以降・時限範囲外は表現できないため不正とする。
+ */
+internal fun isValidSyncLessonPosition(dayOfWeek: Int, slotIndex: Int): Boolean =
+    dayOfWeek in 1..6 && slotIndex in 0..11
+
+internal data class SyncLessonImport(
+    val lessons: List<LessonEntity>,
+    /** 年度・学期不一致や曜日・時限不正などで隔離した行数。 */
+    val quarantinedCount: Int
+)
+
+/**
+ * 1パーティション分の時間割行を解析する。不正行は例外で全体を落とさず隔離し、
+ * 正常行だけを返す（冪等: 同じ入力からは常に同じ結果になる）。
+ */
+internal fun parseSyncLessons(
+    arr: org.json.JSONArray,
+    partition: LessonSyncPartition
+): SyncLessonImport {
+    val lessons = mutableListOf<LessonEntity>()
+    var quarantined = 0
+    for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i)
+        if (obj == null ||
+            obj.optInt("academicYear") != partition.academicYear ||
+            obj.optString("timetableTerm") != partition.term.name ||
+            !isValidSyncLessonPosition(obj.optInt("dayOfWeek"), obj.optInt("slotIndex"))
+        ) {
+            quarantined++
+            continue
+        }
+        lessons += LessonEntity(
+            academicYear = partition.academicYear,
+            timetableTerm = partition.term,
+            dayOfWeek = obj.optInt("dayOfWeek"),
+            slotIndex = obj.optInt("slotIndex"),
+            mode = runCatching { LessonMode.valueOf(obj.optString("mode", "WEEKLY")) }
+                .getOrElse { LessonMode.WEEKLY },
+            weeklySubject = obj.optString("weeklySubject", ""),
+            weeklyTeacher = obj.optString("weeklyTeacher", ""),
+            weeklyLocation = obj.optString("weeklyLocation", "").takeIf { it.isNotBlank() },
+            aSubject = obj.optString("aSubject", ""),
+            aTeacher = obj.optString("aTeacher", ""),
+            aLocation = obj.optString("aLocation", "").takeIf { it.isNotBlank() },
+            bSubject = obj.optString("bSubject", ""),
+            bTeacher = obj.optString("bTeacher", ""),
+            bLocation = obj.optString("bLocation", "").takeIf { it.isNotBlank() }
+        )
+    }
+    return SyncLessonImport(lessons, quarantined)
+}
+
+/**
+ * 取り込み結果を保存する行の集合を決める。
+ *
+ * 隔離が無い場合は取り込み行だけを返し、削除（行が無いこと）も反映される。
+ * 隔離がある場合は、取り込み行に無いことを削除とみなさず、正常行で
+ * 上書きされない既存行を保持する。全行隔離・年度不一致でも既存行は
+ * 消えず、空の時間割が他端末へ伝播しない。
+ */
+internal fun mergeImportedLessonsPreservingExistingOnQuarantine(
+    existing: List<LessonEntity>,
+    imported: List<LessonEntity>,
+    quarantinedCount: Int
+): List<LessonEntity> {
+    if (quarantinedCount <= 0) return imported
+    val importedKeys = imported.map { it.lessonKey() }.toSet()
+    return imported + existing.filter { it.lessonKey() !in importedKeys }
 }

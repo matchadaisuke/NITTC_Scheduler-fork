@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
@@ -92,22 +91,36 @@ object SchoolTripReminder {
                 for (index in 0 until SCHOOL_TRIP_MAX_TRIGGERS) cancel(appContext, kind, date, index)
             }
         }
-        val schedule = EffectiveSchoolSchedule.load(AppDatabase.getInstance(appContext).schedulerDao()) ?: return
+        val schedule = EffectiveSchoolSchedule.load(AppDatabase.getInstance(appContext).schedulerDao(), appContext) ?: return
         val config = schedule.settings.lessonNotificationCustomization()
         val now = LocalDateTime.now()
         for (kind in SchoolTripKind.entries) {
+            // 設定から消えたタイミング（件数減）の表示中通知も消す。
+            for (index in kind.triggers(config).size until SCHOOL_TRIP_MAX_TRIGGERS) {
+                dates.forEach { date -> cancelDisplayed(appContext, kind, date, index) }
+            }
             kind.triggers(config).forEachIndexed { index, trigger ->
-                if (!trigger.enabled) return@forEachIndexed
+                if (!trigger.enabled) {
+                    // 無効化されたタイミングの表示中通知を最新IDまで追随して消す。
+                    dates.forEach { date -> cancelDisplayed(appContext, kind, date, index) }
+                    return@forEachIndexed
+                }
                 for (date in dates) {
                     // 休日・休講日（授業が1コマも無い日）は通知しない。
-                    if (schedule.lessonsOn(date).isEmpty()) continue
+                    // 休日化した日の表示中通知は消す（有効な日の通知は残す）。
+                    if (schedule.lessonsOn(date).isEmpty()) {
+                        cancelDisplayed(appContext, kind, date, index)
+                        continue
+                    }
                     val notificationAt = schoolTripNotificationTime(date, kind.baseTime(schedule, date), trigger.minutesBefore)
-                    if (!notificationAt.isAfter(now)) continue
+                    // 再構築が通知時刻を跨いでも、授業開始通知と同じ60秒猶予内は
+                    // 即時Workerで追い付かせる（配信判定＋配信台帳が最終判定）。
+                    if (!ReminderSchedulingPolicy.shouldScheduleAfterRebuild(now, notificationAt)) continue
                     val exact = ExactReminderAlarmScheduler.schedule(
                         appContext, notificationAt, alarmPendingIntent(appContext, kind, date, index),
                         debugLabel = "school_trip_${kind.key}_${date}_$index"
                     )
-                    val fallbackAt = if (exact) notificationAt.plusMinutes(1) else notificationAt
+                    val fallbackAt = ReminderSchedulingPolicy.fallbackAt(notificationAt, exact)
                     val delayMillis = Duration.between(now, fallbackAt).toMillis().coerceAtLeast(0L)
                     WorkManager.getInstance(appContext).enqueueUniqueWork(
                         workName(kind, date, index),
@@ -144,7 +157,7 @@ object SchoolTripReminder {
         // 通知は待たせず、同期は同時に走らせる。
         CloudFileSyncManager.syncAlongsideNotification(appContext, "school_trip_${kind.key}_$source")
 
-        val schedule = EffectiveSchoolSchedule.load(AppDatabase.getInstance(appContext).schedulerDao()) ?: return false
+        val schedule = EffectiveSchoolSchedule.load(AppDatabase.getInstance(appContext).schedulerDao(), appContext) ?: return false
         val config = schedule.settings.lessonNotificationCustomization()
         val trigger = kind.triggers(config).getOrNull(index)?.takeIf { it.enabled } ?: return false
         val lessons = schedule.lessonsOn(date).sortedBy { it.start }
@@ -207,10 +220,19 @@ object SchoolTripReminder {
             .setAutoCancel(true)
             .setContentIntent(openApp)
             .build()
-        val posted = NotificationManagerCompat.from(appContext).notifyIfAllowed(appContext, notificationId, notification)
+        val posted = LatestReminderNotification.notifyReminder(
+            appContext, "trip:${kind.key}:$date:$index", null, notificationId, notification
+        )
         if (posted) markDelivered(appContext, ledgerKey)
         ReminderDebug.log("school trip finished kind=${kind.key} date=$date index=$index source=$source posted=$posted")
         return posted
+    }
+
+    /** 表示中の登下校通知を、元IDと最新ID（owner一致時）の両方で消す。 */
+    private fun cancelDisplayed(context: Context, kind: SchoolTripKind, date: LocalDate, index: Int) {
+        LatestReminderNotification.cancelReminder(
+            context, "trip:${kind.key}:$date:$index", null, notificationId(kind, date, index)
+        )
     }
 
     private fun cancel(context: Context, kind: SchoolTripKind, date: LocalDate, index: Int) {

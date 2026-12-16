@@ -2,6 +2,7 @@ package jp.linkserver.nittcsc.widget
 
 import android.content.Context
 import jp.linkserver.nittcsc.data.AppDatabase
+import jp.linkserver.nittcsc.data.CalendarDayOverrideStore
 import jp.linkserver.nittcsc.data.ChangedLessonEntity
 import jp.linkserver.nittcsc.data.DayType
 import jp.linkserver.nittcsc.data.DayTypeEntity
@@ -16,6 +17,7 @@ import jp.linkserver.nittcsc.data.ResolvedLesson
 import jp.linkserver.nittcsc.data.SettingsEntity
 import jp.linkserver.nittcsc.data.TaskEntity
 import jp.linkserver.nittcsc.logic.CLASS_SLOTS
+import jp.linkserver.nittcsc.logic.CalendarDayOverride
 import jp.linkserver.nittcsc.logic.forTimetable
 import jp.linkserver.nittcsc.logic.ClassSlot
 import jp.linkserver.nittcsc.logic.JapaneseHolidayCalculator
@@ -88,7 +90,20 @@ object WidgetDataHelper {
         val today = LocalDate.now()
 
         val settings = dao.getSettings()
-        val dayTypes = dao.getDayTypesOnce().map { it.forTimetable(settings?.enableAbTimetable != false) }
+        // Issue #4: オーバーレイは B日（手動）判定のため forTimetable より前に重ねる。
+        val overlaidDayTypes = if (settings == null) {
+            dao.getDayTypesOnce()
+        } else {
+            CalendarDayOverride.applyCalendarDayOverride(
+                dayTypes = dao.getDayTypesOnce(),
+                state = CalendarDayOverrideStore.snapshot(context),
+                enableSaturdayClasses = settings.enableSaturdayClasses,
+                longBreakRanges = dao.getLongBreaksOnce().map { it.startDate..it.endDate },
+                termStart = settings.termStart,
+                termEnd = settings.termEnd,
+            )
+        }
+        val dayTypes = overlaidDayTypes.map { it.forTimetable(settings?.enableAbTimetable != false) }
         val dayTypeEntities = dayTypes.associateBy { it.date }
         val dayTypeMap = dayTypes.associate { it.date to it.dayType }
         val cancelledLessons = dao.getCancelledLessonsOnce().map { it.date to it.slotIndex }.toSet()

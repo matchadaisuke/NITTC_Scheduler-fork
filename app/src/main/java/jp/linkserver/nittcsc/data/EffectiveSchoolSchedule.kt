@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.data
 
+import android.content.Context
 import jp.linkserver.nittcsc.logic.*
 import java.time.LocalDate
 import java.time.LocalTime
@@ -81,9 +82,20 @@ class EffectiveSchoolSchedule(
     }
 
     companion object {
-        suspend fun load(dao: SchedulerDao): EffectiveSchoolSchedule? {
+        suspend fun load(dao: SchedulerDao, context: Context? = null): EffectiveSchoolSchedule? {
             val settings = dao.getSettings() ?: return null
-            return EffectiveSchoolSchedule(settings, dao.getDayTypesOnce().associateBy { it.date },
+            // Issue #4: カレンダー判定は保存行へ書かず、読み取り時に重ねる。
+            val overrideState = context?.let { CalendarDayOverrideStore.snapshot(it) }
+                ?: CalendarDayOverrideStore.current()
+            val dayTypes = CalendarDayOverride.applyCalendarDayOverride(
+                dayTypes = dao.getDayTypesOnce(),
+                state = overrideState,
+                enableSaturdayClasses = settings.enableSaturdayClasses,
+                longBreakRanges = dao.getLongBreaksOnce().map { it.startDate..it.endDate },
+                termStart = settings.termStart,
+                termEnd = settings.termEnd,
+            ).associateBy { it.date }
+            return EffectiveSchoolSchedule(settings, dayTypes,
                 dao.getLessonsOnce(), dao.getChangedLessonsOnce().associateBy { it.date to it.slotIndex },
                 dao.getCancelledLessonsOnce().map { it.date to it.slotIndex }.toSet(),
                 dao.getExamDaySchedulesOnce().associateBy { it.date }, dao.getExamLessonsOnce().groupBy { it.date })

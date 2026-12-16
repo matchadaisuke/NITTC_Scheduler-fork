@@ -21,6 +21,8 @@ enum class SchoolTripDelivery { DELIVER, TOO_EARLY, TOO_LATE }
 /**
  * 配信してよいか。予定時刻の少し前（[earlyToleranceMinutes]）までは許容し、
  * 基準時刻（登校/下校時刻）を過ぎた後は「前通知」ではなくなるため配信しない。
+ * ただし0分前（基準時刻ちょうど）設定だけは、Alarm/Workerのわずかな遅延
+ * （フォールバック猶予など）を許容しないと通知自体が消えてしまう。
  */
 fun schoolTripDeliveryDecision(
     now: LocalDateTime,
@@ -28,7 +30,9 @@ fun schoolTripDeliveryDecision(
     baseDateTime: LocalDateTime,
     earlyToleranceMinutes: Long = 2L
 ): SchoolTripDelivery = when {
-    now.isAfter(baseDateTime) -> SchoolTripDelivery.TOO_LATE
+    now.isAfter(baseDateTime) &&
+        !(notificationAt == baseDateTime && !now.isAfter(baseDateTime.plusSeconds(60))) ->
+        SchoolTripDelivery.TOO_LATE
     Duration.between(now, notificationAt).toMinutes() > earlyToleranceMinutes -> SchoolTripDelivery.TOO_EARLY
     else -> SchoolTripDelivery.DELIVER
 }

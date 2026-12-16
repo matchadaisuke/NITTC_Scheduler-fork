@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import jp.linkserver.nittcsc.sync.PreNotificationSyncScheduler
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -51,6 +52,8 @@ internal object ExactReminderAlarmScheduler {
                         "triggerAtMillis=$triggerAtMillis"
                 )
             }
+            // 通知の5分前に同期を確認する（通知時刻そのものは同期待ちで遅らせない）。
+            PreNotificationSyncScheduler.scheduleFor(context, triggerAtMillis)
             true
         }.onFailure {
             Log.w(TAG, "Cannot schedule reminder alarm", it)

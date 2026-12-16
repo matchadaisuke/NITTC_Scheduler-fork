@@ -18,6 +18,8 @@ class WidgetUpdateWorker(
 
     override suspend fun doWork(): Result {
         return try {
+            // Issue #8: 15分周期で当日の時程をカレンダー判定してから通知を組み直す。
+            jp.linkserver.nittcsc.calendar.CalendarScheduleAutoSwitch.checkToday(applicationContext)
             jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(applicationContext)
             WidgetUpdater.updateAll(applicationContext)
             Result.success()

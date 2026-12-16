@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.SystemClock
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +61,9 @@ object CloudFileSyncManager {
     private const val SOFT_SYNC_MIN_INTERVAL_MS = 30_000L
     private const val NOTIFICATION_SYNC_FRESH_MS = 60_000L
 
+    /** 変更検知のたびにWorkManagerへ積むとAPPENDチェーンが伸びるため、バックアップ投入を間引く間隔。 */
+    private const val IMMEDIATE_WORKER_ENQUEUE_MIN_INTERVAL_MS = 15_000L
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
     private val runtimeMutex = Mutex()
@@ -77,7 +81,18 @@ object CloudFileSyncManager {
 
     private val activeSyncCount = AtomicInteger(0)
     private val lastSuccessElapsed = AtomicLong(-1L)
-    private val softSyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    // ソフト同期の単一実行＋追加実行1回分の予約。softSyncLock で守る。
+    private val softSyncLock = Any()
+    private var softSyncRunning = false
+    private var pendingSoftSyncReason: String? = null
+    private var pendingSoftSyncMaxAttempts = 0
+
+    // scheduleImmediatePush は InvalidationTracker のスレッドから並行に呼ばれ得る。
+    private val changeSyncLock = Any()
+    private var changeSyncJob: Job? = null
+    private val databaseObserverLock = Any()
+    private val lastImmediateWorkerEnqueueElapsed = AtomicLong(-1L)
 
     private val watchedTables = arrayOf(
         "settings",
@@ -96,12 +111,24 @@ object CloudFileSyncManager {
 
     fun start(context: Context) {
         val appContext = context.applicationContext
-        registerDatabaseObserver(appContext)
-        refreshState(appContext)
+        ensureBackgroundSync(appContext)
         if (!isConfigured(appContext)) return
-        CloudFileSyncWorker.schedule(appContext)
         // 起動時は WorkManager 任せにせず、アプリ内で即座に（失敗時は何度か）同期する。
         syncSoon(appContext, "app_start", minIntervalMs = 0L)
+    }
+
+    /**
+     * プロセス生成のたびに呼ぶ軽量な初期化。即時同期はしない。
+     * MainActivity を経由しないプロセス（アラーム/Worker/ウィジェット起動）でも
+     * DB変更監視と定期同期（15分）が有効になるよう、Application から呼ぶ。
+     */
+    fun ensureBackgroundSync(context: Context) {
+        val appContext = context.applicationContext
+        registerDatabaseObserver(appContext)
+        refreshState(appContext)
+        if (isConfigured(appContext)) {
+            CloudFileSyncWorker.schedule(appContext)
+        }
     }
 
     /** 保存済みの最終成功時刻・結果文をUI状態へ反映する。 */
@@ -125,14 +152,7 @@ object CloudFileSyncManager {
         if (!isConfigured(appContext)) return
         val last = lastSuccessElapsed.get()
         if (minIntervalMs > 0L && last >= 0L && SystemClock.elapsedRealtime() - last < minIntervalMs) return
-        if (!softSyncRunning.compareAndSet(false, true)) return
-        scope.launch {
-            try {
-                syncWithRetry(appContext, reason)
-            } finally {
-                softSyncRunning.set(false)
-            }
-        }
+        launchSoftSync(appContext, reason)
     }
 
     /**
@@ -145,14 +165,7 @@ object CloudFileSyncManager {
         val dirty = prefs(appContext).getBoolean(KEY_LOCAL_DIRTY, false)
         if (!dirty) return
         CloudFileSyncWorker.enqueueImmediate(appContext)
-        if (!softSyncRunning.compareAndSet(false, true)) return
-        scope.launch {
-            try {
-                syncWithRetry(appContext, "app_leave", maxAttempts = 2)
-            } finally {
-                softSyncRunning.set(false)
-            }
-        }
+        launchSoftSync(appContext, "app_leave", maxAttempts = 2)
     }
 
     /**
@@ -168,18 +181,59 @@ object CloudFileSyncManager {
             if (!isConfigured(appContext)) return
             val last = lastSuccessElapsed.get()
             if (last >= 0L && SystemClock.elapsedRealtime() - last < NOTIFICATION_SYNC_FRESH_MS) return
-            if (!isNetworkAvailable(appContext)) return
+            // オフラインでも CONNECTED 制約付きWorkを先に積み、接続回復時に必ず実行させる。
+            // 以前はオフラインだと何も積まずに捨てていたため、定期同期まで取りこぼしていた。
             CloudFileSyncWorker.enqueueImmediate(appContext)
-            if (!softSyncRunning.compareAndSet(false, true)) return
-            scope.launch {
-                try {
-                    syncWithRetry(appContext, reason, maxAttempts = 3)
-                } finally {
-                    softSyncRunning.set(false)
-                }
-            }
+            if (!isNetworkAvailable(appContext)) return
+            launchSoftSync(appContext, reason, maxAttempts = 3)
         } catch (error: Throwable) {
             Log.w(TAG, "sync alongside notification failed reason=$reason", error)
+        }
+    }
+
+    /**
+     * ソフト同期を単一実行で開始する。実行中に呼ばれた場合は捨てずに「追加で1回だけ」
+     * 予約し、何回呼ばれても追加実行は1回に集約する（取りこぼし防止と連鎖防止の両立）。
+     * 呼び出し側は待たされないため、通知配信を遅らせることはない。
+     */
+    private fun launchSoftSync(
+        context: Context,
+        reason: String,
+        maxAttempts: Int = CLOUD_SYNC_IN_PROCESS_MAX_ATTEMPTS
+    ) {
+        val appContext = context.applicationContext
+        synchronized(softSyncLock) {
+            if (softSyncRunning) {
+                pendingSoftSyncReason = reason
+                // 予約側の試行回数を落とさない（例: 通知時3回が既定4回に化ける/その逆を防ぐ）。
+                pendingSoftSyncMaxAttempts = maxOf(pendingSoftSyncMaxAttempts, maxAttempts)
+                return
+            }
+            softSyncRunning = true
+        }
+        scope.launch {
+            var nextReason: String? = reason
+            var nextMaxAttempts = maxAttempts
+            try {
+                while (nextReason != null) {
+                    syncWithRetry(appContext, nextReason, maxAttempts = nextMaxAttempts)
+                    synchronized(softSyncLock) {
+                        nextReason = pendingSoftSyncReason
+                        nextMaxAttempts = pendingSoftSyncMaxAttempts
+                        pendingSoftSyncReason = null
+                        pendingSoftSyncMaxAttempts = 0
+                        if (nextReason == null) softSyncRunning = false
+                    }
+                }
+            } catch (error: Throwable) {
+                synchronized(softSyncLock) {
+                    softSyncRunning = false
+                    pendingSoftSyncReason = null
+                    pendingSoftSyncMaxAttempts = 0
+                }
+                if (error is CancellationException) throw error
+                Log.w(TAG, "soft sync failed reason=$reason", error)
+            }
         }
     }
 
@@ -224,6 +278,10 @@ object CloudFileSyncManager {
         val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }.getOrDefault(true)
+
+    /** 未送信のローカル変更が残っているか（Work終了時の追加実行判定用）。 */
+    internal fun hasLocalDirty(context: Context): Boolean =
+        prefs(context.applicationContext).getBoolean(KEY_LOCAL_DIRTY, false)
 
     fun isConfigured(context: Context): Boolean =
         prefs(context).getString(KEY_SESSION, null).isNullOrBlank().not()
@@ -320,6 +378,7 @@ object CloudFileSyncManager {
         prefs(appContext).edit().clear().commit()
         previousDeviceId?.let { prefs(appContext).edit().putString(KEY_DEVICE_ID, it).commit() }
         CloudFileSyncWorker.cancel(appContext)
+        PreNotificationSyncScheduler.cancel(appContext)
     }
 
     fun requestImmediateSync(context: Context) {
@@ -337,6 +396,8 @@ object CloudFileSyncManager {
     fun requestSync(context: Context) {
         val appContext = context.applicationContext
         if (!isConfigured(appContext)) return
+        // enqueueImmediate が要求世代を記録するため、同期実行中に来ても
+        // 終了後の追加実行で拾われる（プル要求の取りこぼし防止）。
         CloudFileSyncWorker.enqueueImmediate(appContext)
     }
 
@@ -475,6 +536,7 @@ object CloudFileSyncManager {
                 )
             }
             var mergedRemoteChanges = false
+            var quarantinedLessonRows = 0
             if (!preferRemote && dirty && remoteChanged && remote.syncPayload != null) {
                 val mergedPayload = captureSyncFailure {
                     val localPayload = repository(appContext).exportSyncPayload()
@@ -506,12 +568,24 @@ object CloudFileSyncManager {
                         "MEGA同期データの統合に失敗しました: ${applied.exceptionOrNull().userMessage()}"
                     )
                 }
+                val quarantined = applied.getOrNull() ?: 0
+                quarantinedLessonRows += quarantined
+                if (quarantined > 0) {
+                    // 不正行は隔離し、既存ローカル行は保持されている（空は伝播しない）。
+                    // この後のアップロードで保持した内容がリモートへ反映され、次回は再発しない。
+                    Log.w(TAG, "quarantined $quarantined invalid lesson row(s) during merge")
+                }
                 NotificationRebuildCoordinator.rebuild(appContext, "cloud_sync_merge")
                 mergedRemoteChanges = true
                 Log.i(TAG, "concurrent cloud edits merged by dataset metadata")
             }
+            // 隔離プル後の再試行では、適用済みリモートを再プルせず保持内容を
+            // アップロードする。preferRemote（ログイン時）でも、lastRemote が
+            // 既にこのリモートを指し dirty の方が新しい場合は回復アップロードを優先する。
+            val alreadyAppliedRemoteWithNewerDirty = remote != null && dirty &&
+                remote.updatedAt <= lastRemote && dirtyAt > remote.updatedAt
             val shouldPull = remote != null && remote.payload.isNotBlank() && (
-                preferRemote ||
+                (preferRemote && !alreadyAppliedRemoteWithNewerDirty) ||
                     (remoteChanged && !mergedRemoteChanges &&
                         snapshotChoice == CloudSnapshotChoice.REMOTE)
             )
@@ -529,11 +603,8 @@ object CloudFileSyncManager {
                 val imported = try {
                     applyingRemote.set(true)
                     captureSyncFailure {
-                        val repository = repository(appContext)
-                        repository.importAllData(remote.payload, requireSettings = true)
-                        // Version 3 keeps per-dataset metadata beside the full backup payload.
-                        // Restore it after legacy import timestamps have been generated.
-                        remote.syncPayload?.let { repository.applySyncPayload(it) }
+                        repository(appContext)
+                            .importCloudSnapshot(remote.payload, remote.syncPayload)
                     }
                 } finally {
                     applyingRemote.set(false)
@@ -545,26 +616,48 @@ object CloudFileSyncManager {
                         "MEGA同期データの適用に失敗しました: ${imported.exceptionOrNull().userMessage()}"
                     )
                 }
+                val quarantinedOnPull = imported.getOrNull() ?: 0
+                quarantinedLessonRows += quarantinedOnPull
+                if (quarantinedOnPull > 0) {
+                    Log.w(TAG, "quarantined $quarantinedOnPull invalid lesson row(s) during pull")
+                }
                 NotificationRebuildCoordinator.rebuild(appContext, "cloud_sync_pull")
                 val (stateStored, changedDuringPull) = synchronized(dirtyStateLock) {
                     val latestDirtyAt = preferences.getLong(KEY_LOCAL_DIRTY_AT, 0L)
                     val changed = latestDirtyAt != dirtyAt
                     val editor = preferences.edit().putLong(KEY_LAST_REMOTE_UPDATED_AT, remote.updatedAt)
-                    if (!changed) {
+                    if (!changed && quarantinedOnPull == 0) {
                         editor
                             .putBoolean(KEY_LOCAL_DIRTY, false)
                             .putLong(KEY_LOCAL_DIRTY_AT, 0L)
+                    } else if (!changed && quarantinedOnPull > 0) {
+                        // 隔離時は既存行を保持した状態がリモートと食い違う。
+                        // 成功として確定せず dirty を立て、再同期で保持内容を
+                        // アップロードしてリモートを回復させる（空の伝播防止）。
+                        editor
+                            .putBoolean(KEY_LOCAL_DIRTY, true)
+                            .putLong(
+                                KEY_LOCAL_DIRTY_AT,
+                                nextCloudDirtyTimestamp(
+                                    System.currentTimeMillis(),
+                                    latestDirtyAt
+                                )
+                            )
                     }
                     editor.commit() to changed
                 }
-                if (!stateStored || changedDuringPull) {
+                if (!stateStored || changedDuringPull || quarantinedOnPull > 0) {
                     return@withLock syncResult(
                         appContext,
                         CloudSyncDisposition.RETRY,
-                        if (stateStored) {
-                            "同期中に新しい変更を検出したため再同期します"
-                        } else {
-                            "MEGAからの同期後、同期状態を端末へ保存できませんでした"
+                        when {
+                            !stateStored ->
+                                "MEGAからの同期後、同期状態を端末へ保存できませんでした"
+                            changedDuringPull ->
+                                "同期中に新しい変更を検出したため再同期します"
+                            else ->
+                                "不正な時間割行${quarantinedOnPull}件を隔離し既存データを" +
+                                    "保持しました。再同期して回復します"
                         }
                     )
                 }
@@ -650,7 +743,12 @@ object CloudFileSyncManager {
                 return@withLock syncResult(
                     appContext,
                     CloudSyncDisposition.SUCCESS,
-                    "MEGAへ同期しました"
+                    if (quarantinedLessonRows > 0) {
+                        "MEGAへ同期しました（不正な時間割行${quarantinedLessonRows}件を" +
+                            "隔離し、既存データを保持しました）"
+                    } else {
+                        "MEGAへ同期しました"
+                    }
                 )
             }
 
@@ -706,7 +804,14 @@ object CloudFileSyncManager {
     }
 
     private fun registerDatabaseObserver(context: Context) {
-        if (databaseObserver != null) return
+        // Application / MainActivity / ログイン完了から並行に呼ばれても二重登録しない。
+        synchronized(databaseObserverLock) {
+            if (databaseObserver != null) return
+            registerDatabaseObserverLocked(context)
+        }
+    }
+
+    private fun registerDatabaseObserverLocked(context: Context) {
         val db = AppDatabase.getInstance(context)
         val observer = object : InvalidationTracker.Observer(watchedTables) {
             override fun onInvalidated(tables: Set<String>) {
@@ -733,9 +838,29 @@ object CloudFileSyncManager {
         if (!stored) Log.w(TAG, "local dirty state could not be persisted")
     }
 
+    /**
+     * ローカル変更後の自動同期。WorkManager の実行待ち（expedited枠・Doze）に依存せず、
+     * 短い集約待ちの後にアプリ内で同期する。プロセス終了に備えたWork投入は間引いて
+     * APPENDチェーンが変更のたびに伸びるのを防ぐ（dirty フラグは永続化済みで、
+     * 間引いた分はアプリ内同期・定期同期が拾う）。
+     */
     private fun scheduleImmediatePush(context: Context) {
         if (!isConfigured(context)) return
-        CloudFileSyncWorker.enqueueImmediate(context)
+        val appContext = context.applicationContext
+        val now = SystemClock.elapsedRealtime()
+        val lastEnqueue = lastImmediateWorkerEnqueueElapsed.get()
+        if (lastEnqueue < 0L || now - lastEnqueue >= IMMEDIATE_WORKER_ENQUEUE_MIN_INTERVAL_MS) {
+            if (lastImmediateWorkerEnqueueElapsed.compareAndSet(lastEnqueue, now)) {
+                CloudFileSyncWorker.enqueueImmediate(appContext)
+            }
+        }
+        synchronized(changeSyncLock) {
+            changeSyncJob?.cancel()
+            changeSyncJob = scope.launch {
+                delay(CHANGE_SYNC_DEBOUNCE_MS)
+                launchSoftSync(appContext, "local_change")
+            }
+        }
     }
 
     private fun repository(context: Context): SchedulerRepository = SchedulerRepository(
