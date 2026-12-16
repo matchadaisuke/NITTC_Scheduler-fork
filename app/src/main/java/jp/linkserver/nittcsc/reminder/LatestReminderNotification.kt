@@ -138,7 +138,7 @@ internal object LatestReminderNotification {
     private fun pruneToNewestReminder(context: Context) {
         val appContext = context.applicationContext
         val manager = NotificationManagerCompat.from(appContext)
-        val reminders = runCatching { manager.activeNotifications }.getOrDefault(emptyArray())
+        val reminders = runCatching { manager.activeNotifications }.getOrDefault(emptyList())
             .filter { isPrunableReminder(it.notification.channelId, it.isOngoing) }
         val newest = reminders.maxByOrNull { it.postTime } ?: return
         reminders.forEach { active ->
@@ -154,7 +154,7 @@ internal object LatestReminderNotification {
 
     private fun pruneActiveReminders(context: Context, keepTag: String, keepId: Int) {
         val manager = NotificationManagerCompat.from(context)
-        val active = runCatching { manager.activeNotifications }.getOrDefault(emptyArray())
+        val active = runCatching { manager.activeNotifications }.getOrDefault(emptyList())
         active.forEach { status ->
             if (shouldCancelActiveReminder(
                     channelId = status.notification.channelId,

@@ -310,9 +310,19 @@ object CalendarDayOverride {
         if (!state.active) return dayTypes.toList()
         val byDate = dayTypes.associateBy { it.date }.toMutableMap()
         if (termStart != null && termEnd != null && !termEnd.isBefore(termStart)) {
-            var date = termStart
+            var date: LocalDate = termStart
             while (!date.isAfter(termEnd)) {
-                if (date !in byDate) byDate[date] = DayTypeEntity(date = date, dayType = DayType.A)
+                if (date !in byDate) {
+                    val autoHoliday = isAutoHolidayWithoutCalendar(
+                        date,
+                        enableSaturdayClasses,
+                        longBreakRanges.any { date in it },
+                    )
+                    byDate[date] = DayTypeEntity(
+                        date = date,
+                        dayType = if (autoHoliday) DayType.HOLIDAY else DayType.A,
+                    )
+                }
                 date = date.plusDays(1)
             }
         }
