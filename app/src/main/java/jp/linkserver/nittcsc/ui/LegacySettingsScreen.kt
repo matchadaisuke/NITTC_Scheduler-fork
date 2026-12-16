@@ -167,6 +167,7 @@ internal fun LegacySettingsScreen(
     onSaveSchedulePreset: (String) -> Unit = {},
     onApplySchedulePreset: (String) -> Unit = {},
     onDeleteSchedulePreset: (String) -> Unit = {},
+    onUpdateSchedulePresetCalendarRule: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onUpdateLessonNotificationCustomization: (LessonNotificationCustomization) -> Unit = {},
     tutorialFirstTimeCheckDisabledForTesting: Boolean = false,
     onToggleTutorialFirstTimeCheckDisabledForTesting: (Boolean) -> Unit = {},
@@ -1435,7 +1436,8 @@ internal fun LegacySettingsScreen(
             onToggleSaturdayClasses = onToggleSaturdayClasses,
             onSaveSchedulePreset = onSaveSchedulePreset,
             onApplySchedulePreset = onApplySchedulePreset,
-            onDeleteSchedulePreset = onDeleteSchedulePreset
+            onDeleteSchedulePreset = onDeleteSchedulePreset,
+            onUpdateSchedulePresetCalendarRule = onUpdateSchedulePresetCalendarRule
         )
         // ── 通知設定（種類ごとの個別ページ）──────────────────────
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1608,6 +1610,8 @@ internal fun LegacySettingsScreen(
                 }
 
             }
+            // Issue #4: カレンダーから登校日・休日を自動判定
+            CalendarDayOverrideSettingsContent(legacy = true)
         }
 
         // ── ナビゲーション設定 ──────────────────────────────────────────

@@ -178,7 +178,7 @@ object QrShareJson {
                     require((if (term == TimetableTerm.FIRST) QrShareSection.FIRST else QrShareSection.SECOND) in sections)
                     LessonEntity(
                         academicYear = year, timetableTerm = term,
-                        dayOfWeek = row.number(1).also { require(it in 1..5) }, slotIndex = row.slot(2),
+                        dayOfWeek = row.number(1).also { require(it in 1..6) }, slotIndex = row.slot(2),
                         mode = LessonMode.valueOf(row.getString(3)),
                         weeklySubject = row.text(4, 1000), weeklyTeacher = row.text(5, 1000), weeklyLocation = row.optionalText(6, 1000),
                         aSubject = row.text(7, 1000), aTeacher = row.text(8, 1000), aLocation = row.optionalText(9, 1000),
@@ -194,7 +194,7 @@ object QrShareJson {
             }.also { require(it.map { r -> r.date to r.slotIndex }.distinct().size == it.size) }
             val days = selected(QrShareSection.DAY_TYPES, "days", 5).map {
                 val type = DayType.valueOf(it.getString(1))
-                val overrideDow = if (it.isNull(2)) null else it.number(2).also { n -> require(n in 1..5) }
+                val overrideDow = if (it.isNull(2)) null else it.number(2).also { n -> require(n in 1..6) }
                 val overrideType = it.optionalText(3, 30)?.let(DayType::valueOf)
                 require(overrideType != DayType.HOLIDAY && ((overrideDow == null) == (overrideType == null)))
                 val special = it.optionalText(4, 40)?.let(HolidaySpecialLabel::valueOf)
@@ -278,7 +278,7 @@ object QrShareJson {
         lessonReference = if (r.length() < 13 || r.isNull(12)) null else r.getJSONArray(12).let { ref ->
             require(ref.length() == 5)
             QrLessonReference(ref.number(0).also { require(it in 2000..2200) }, TimetableTerm.valueOf(ref.text(1, 10)),
-                ref.number(2).also { require(it in 1..5) }, ref.slot(3),
+                ref.number(2).also { require(it in 1..6) }, ref.slot(3),
                 ref.text(4, 64).also { require(it.matches(Regex("[0-9a-f]{64}"))) })
         }
     )

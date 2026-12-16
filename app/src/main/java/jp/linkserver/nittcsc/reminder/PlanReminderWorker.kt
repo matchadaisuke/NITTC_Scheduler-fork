@@ -8,7 +8,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
@@ -43,16 +42,25 @@ class PlanReminderWorker(
     companion object {
         private const val CHANNEL_ID = "plan_reminders"
         private const val KEY_PLAN_ID = "plan_id"
+        private const val DELIVERY_PREFS = "plan_reminder_deliveries"
 
         private fun uniqueWorkName(planId: Long): String = "plan_reminder_$planId"
 
-        fun cancel(context: Context, planId: Long) {
+        /**
+         * 予約の解除。[clearNotification] が真のときだけ表示中の通知も消す。
+         * 完了・削除・無効化では真、時刻が過ぎただけの再構築では偽
+         * （課題側の clearNotification=false と揃え、鳴った直後の通知を消さない）。
+         */
+        fun cancel(context: Context, planId: Long, clearNotification: Boolean = true) {
             val appContext = context.applicationContext
             WorkManager.getInstance(appContext)
                 .cancelUniqueWork(uniqueWorkName(planId))
             ExactReminderAlarmScheduler.cancel(appContext, alarmPendingIntent(appContext, planId))
-            NotificationManagerCompat.from(appContext)
-                .cancel(planReminderNotificationId(planId))
+            if (clearNotification) {
+                LatestReminderNotification.cancelReminder(
+                    appContext, "plan:$planId", null, planReminderNotificationId(planId)
+                )
+            }
         }
 
         fun syncPlanReminder(context: Context, plan: PlanEntity) {
@@ -66,21 +74,26 @@ class PlanReminderWorker(
                 java.time.LocalTime.of(plan.reminderHour, plan.reminderMinute)
             )
             val appContext = context.applicationContext
+            val now = LocalDateTime.now(ZoneId.systemDefault())
+            if (!reminderAt.isAfter(now)) {
+                // 過去時刻でも表示中の通知は消さない（H2）。再構築が通知時刻を
+                // 跨いだ猶予内なら即時配信に回し、猶予外は予約だけ解除する。
+                when (ReminderSchedulingPolicy.pastReminderAction(now, reminderAt)) {
+                    ReminderSchedulingPolicy.PastReminderAction.DELIVER_NOW ->
+                        enqueueNow(appContext, plan.id)
+                    ReminderSchedulingPolicy.PastReminderAction.CANCEL_RESERVATION_ONLY ->
+                        cancel(appContext, plan.id, clearNotification = false)
+                }
+                return
+            }
             val exactAlarmScheduled = ExactReminderAlarmScheduler.schedule(
                 appContext,
                 reminderAt,
                 alarmPendingIntent(appContext, plan.id)
             )
-            val fallbackAt = if (exactAlarmScheduled) reminderAt.plusMinutes(1) else reminderAt
-            val delayMillis = Duration.between(
-                LocalDateTime.now(ZoneId.systemDefault()),
-                fallbackAt
-            ).toMillis()
-
-            if (delayMillis <= 0L) {
-                cancel(context, plan.id)
-                return
-            }
+            // 課題・授業系と揃えてフォールバックは15秒（台帳で二重配信を防ぐ）。
+            val fallbackAt = ReminderSchedulingPolicy.fallbackAt(reminderAt, exactAlarmScheduled)
+            val delayMillis = Duration.between(now, fallbackAt).toMillis()
 
             val request = OneTimeWorkRequestBuilder<PlanReminderWorker>()
                 .setInputData(Data.Builder().putLong(KEY_PLAN_ID, plan.id).build())
@@ -123,6 +136,16 @@ class PlanReminderWorker(
                 ReminderDebug.log("plan delivery skipped source=$source planId=$planId reason=ineligible")
                 return false
             }
+            val reminderAt = LocalDateTime.of(
+                plan.reminderDate,
+                java.time.LocalTime.of(plan.reminderHour, plan.reminderMinute)
+            )
+            // Alarm直接配信とフォールバックWorkerの二重投稿を台帳で防ぐ。
+            val ledgerKey = "$reminderAt|${plan.id}"
+            if (ReminderDeliveryLedger.wasDelivered(context, DELIVERY_PREFS, ledgerKey)) {
+                ReminderDebug.log("plan delivery skipped source=$source planId=$planId reason=already_delivered")
+                return false
+            }
 
             createNotificationChannel(context)
             val notificationId = planReminderNotificationId(plan.id)
@@ -146,8 +169,17 @@ class PlanReminderWorker(
                 .setAutoCancel(true)
                 .setContentIntent(openAppPendingIntent)
                 .build()
-            val posted = NotificationManagerCompat.from(context)
-                .notifyIfAllowed(context, notificationId, notification)
+            val posted = ReminderDeliveryLedger.withLock {
+                if (ReminderDeliveryLedger.wasDelivered(context, DELIVERY_PREFS, ledgerKey)) {
+                    false
+                } else {
+                    val result = LatestReminderNotification.notifyReminder(
+                        context, "plan:${plan.id}", null, notificationId, notification
+                    )
+                    if (result) ReminderDeliveryLedger.markDelivered(context, DELIVERY_PREFS, ledgerKey)
+                    result
+                }
+            }
             if (posted) CloudFileSyncManager.requestSync(context)
             ReminderDebug.log("plan delivery finished source=$source planId=$planId posted=$posted")
             return posted

@@ -13,6 +13,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import jp.linkserver.nittcsc.data.AppDatabase
 import jp.linkserver.nittcsc.data.SchedulerRepository
+import jp.linkserver.nittcsc.calendar.CalendarScheduleAutoSwitch
 import jp.linkserver.nittcsc.data.UiDesignPreferences
 import jp.linkserver.nittcsc.reminder.NotificationRebuildCoordinator
 import jp.linkserver.nittcsc.reminder.TaskReminderNotifier
@@ -89,11 +90,23 @@ class MainActivity : ComponentActivity() {
         // 年度切替を先に反映してから、通知・ウィジェットと同期を更新する
         lifecycleScope.launch {
             viewModel.refreshAcademicYear()
+            // Issue #8: 通知・ウィジェット再登録前に当日の時程をカレンダーで判定する。
+            val scheduleAutoSwitched =
+                CalendarScheduleAutoSwitch.checkToday(this@MainActivity)
+            // Issue #4: 復帰時にカレンダーを確認してから通知を組み直す
+            // （変化があれば refresh 内でも組み直すが、無変化時の既存経路を保つ）。
+            jp.linkserver.nittcsc.calendar.CalendarDayOverrideCoordinator
+                .refresh(this@MainActivity)
             jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(this@MainActivity)
             WidgetUpdater.updateAll(this@MainActivity)
             // 画面に戻るたびに最新へ追従（直近30秒以内に成功していれば何もしない。失敗時は自動で再試行）。
-            CloudFileSyncManager.syncSoon(this@MainActivity, "app_resume")
-            viewModel.runAutoSync()
+            // ただしカレンダー自動切替で時程を変えた直後は、その端末固有の
+            // 一時的な時程を他端末へ伝播させないため即時同期を抑止する
+            // （次回復帰・定期同期では通常どおり同期する）。
+            if (!scheduleAutoSwitched) {
+                CloudFileSyncManager.syncSoon(this@MainActivity, "app_resume")
+                viewModel.runAutoSync()
+            }
         }
     }
 

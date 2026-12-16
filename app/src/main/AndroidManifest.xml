@@ -116,6 +116,11 @@
             android:name=".reminder.SchoolTripReminderReceiver"
             android:exported="false" />
 
+        <!-- 通知の5分前にMEGA同期を確認する（通知自体は待たせない） -->
+        <receiver
+            android:name=".sync.PreNotificationSyncReceiver"
+            android:exported="false" />
+
         <!-- App Widgets -->
         <receiver
             android:name=".widget.TimetableSmallWidgetReceiver"

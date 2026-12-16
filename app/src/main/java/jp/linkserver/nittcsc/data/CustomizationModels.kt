@@ -18,7 +18,11 @@ data class SchedulePreset(
     val arrivalHour: Int,
     val arrivalMinute: Int,
     val departureHour: Int,
-    val departureMinute: Int
+    val departureMinute: Int,
+    /** カレンダー自動切替の判定文字列（正規表現可）。空ならプリセット名で判定する。 */
+    val calendarPattern: String = "",
+    /** カレンダーに一致する予定がない日に戻す「通常」プリセットかどうか。 */
+    val isCalendarDefault: Boolean = false
 ) {
     companion object {
         fun fromSettings(settings: SettingsEntity, id: String, name: String): SchedulePreset =
@@ -56,6 +60,11 @@ const val DEFAULT_DEPARTURE_TITLE_TEMPLATE = "そろそろ下校の時間です"
 const val DEFAULT_DEPARTURE_BODY_TEMPLATE =
     "下校時刻 {time} の{minutes}分前です。\n今日の授業は全部で{lesson_count}コマでした。\n明日の最初の授業: {tomorrow_first_subject}（{tomorrow_first_start_time}開始）"
 
+const val DEFAULT_LESSON_START_BODY_TEMPLATE =
+    "あと{minutes}分で{subject}が始まります。\n次の授業: {next_subject}"
+const val DEFAULT_LESSON_END_BODY_TEMPLATE =
+    "あと{minutes}分で{subject}が終わります。\n次の授業: {next_subject}"
+
 data class LessonNotificationCustomization(
     val startTriggers: List<LessonNotificationTrigger>,
     val endTriggers: List<LessonNotificationTrigger>,
@@ -81,9 +90,9 @@ data class LessonNotificationCustomization(
                 LessonNotificationTrigger(false, 5)
             ),
             startTitleTemplate = "{subject} の開始前通知",
-            startBodyTemplate = "あと{minutes}分で{subject}が始まります。\n次の授業: {next_subject}",
+            startBodyTemplate = DEFAULT_LESSON_START_BODY_TEMPLATE,
             endTitleTemplate = "{subject} の終了前通知",
-            endBodyTemplate = "あと{minutes}分で{subject}が終わります。\n次の授業: {next_subject}"
+            endBodyTemplate = DEFAULT_LESSON_END_BODY_TEMPLATE
         )
     }
 }
@@ -105,8 +114,17 @@ data class SchoolTripTemplateValues(
     val tomorrowFirstStartTime: String = ""
 )
 
-fun renderSchoolTripTemplate(template: String, values: SchoolTripTemplateValues): String =
-    linkedMapOf(
+fun renderSchoolTripTemplate(template: String, values: SchoolTripTemplateValues): String {
+    // 0分前設定で既定文が「○○時刻の0分前です」にならないようにする。
+    // ユーザーが書き換えたテンプレートはそのまま尊重する。
+    val effectiveTemplate = if (values.minutes == 0) when (template) {
+        DEFAULT_ARRIVAL_BODY_TEMPLATE -> template.replace(
+            "登校時刻 {time} の{minutes}分前です。", "登校時刻 {time} になりました。")
+        DEFAULT_DEPARTURE_BODY_TEMPLATE -> template.replace(
+            "下校時刻 {time} の{minutes}分前です。", "下校時刻 {time} になりました。")
+        else -> template
+    } else template
+    return linkedMapOf(
         "{minutes}" to values.minutes.toString(),
         "{time}" to values.time,
         "{first_subject}" to values.firstSubject,
@@ -119,7 +137,8 @@ fun renderSchoolTripTemplate(template: String, values: SchoolTripTemplateValues)
         "{tomorrow_first_location}" to values.tomorrowFirstLocation,
         "{tomorrow_first_period}" to values.tomorrowFirstPeriod,
         "{tomorrow_first_start_time}" to values.tomorrowFirstStartTime
-    ).entries.fold(template) { text, (token, value) -> text.replace(token, value) }
+    ).entries.fold(effectiveTemplate) { text, (token, value) -> text.replace(token, value) }
+}
 
 data class LessonNotificationTemplateValues(
     val subject: String,
@@ -162,6 +181,8 @@ fun encodeSchedulePresets(presets: List<SchedulePreset>): String {
             put("arrivalMinute", preset.arrivalMinute)
             put("departureHour", preset.departureHour)
             put("departureMinute", preset.departureMinute)
+            put("calendarPattern", preset.calendarPattern)
+            put("isCalendarDefault", preset.isCalendarDefault)
         })
     }
     return array.toString()
@@ -194,7 +215,10 @@ fun decodeSchedulePresets(json: String): List<SchedulePreset> {
                         arrivalHour = obj.optInt("arrivalHour", 8).coerceIn(-1, 23),
                         arrivalMinute = obj.optInt("arrivalMinute", 30).coerceIn(-1, 59),
                         departureHour = obj.optInt("departureHour", -1).coerceIn(-1, 23),
-                        departureMinute = obj.optInt("departureMinute", -1).coerceIn(-1, 59)
+                        departureMinute = obj.optInt("departureMinute", -1).coerceIn(-1, 59),
+                        // 旧JSONには無いキー。既定値で後方互換を保つ。
+                        calendarPattern = obj.optString("calendarPattern").take(200),
+                        isCalendarDefault = obj.optBoolean("isCalendarDefault", false)
                     )
                 )
             }
@@ -283,7 +307,16 @@ fun renderLessonNotificationTemplate(
         "{next_period}" to values.nextPeriod,
         "{next_start_time}" to values.nextStartTime
     )
-    return replacements.entries.fold(template) { text, (variable, value) ->
+    // 0分前設定で既定文が「あと0分で〜始まります」にならないようにする。
+    // ユーザーが書き換えたテンプレートはそのまま尊重する。
+    val effectiveTemplate = if (values.minutes == 0) when (template) {
+        DEFAULT_LESSON_START_BODY_TEMPLATE -> template.replace(
+            "あと{minutes}分で{subject}が始まります。", "まもなく{subject}が始まります。")
+        DEFAULT_LESSON_END_BODY_TEMPLATE -> template.replace(
+            "あと{minutes}分で{subject}が終わります。", "まもなく{subject}が終わります。")
+        else -> template
+    } else template
+    return replacements.entries.fold(effectiveTemplate) { text, (variable, value) ->
         text.replace(variable, value)
     }
 }

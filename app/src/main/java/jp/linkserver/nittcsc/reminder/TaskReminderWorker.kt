@@ -9,7 +9,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
@@ -50,7 +49,7 @@ class TaskReminderWorker(
             val dao = AppDatabase.getInstance(applicationContext).schedulerDao()
             val task = dao.getTaskById(taskId) ?: return Result.success()
             if (task.isCompleted) return Result.success()
-            val schedule = EffectiveSchoolSchedule.load(dao) ?: return Result.success()
+            val schedule = EffectiveSchoolSchedule.load(dao, applicationContext) ?: return Result.success()
             val current = reminderTimes(task, schedule)[kind] ?: return Result.success()
             if (!reminderIsDue(expected ?: current, current, LocalDateTime.now()) ||
                 !applicationContext.canPostAppNotifications()) return Result.success()
@@ -95,8 +94,8 @@ class TaskReminderWorker(
             deliveryGate.deliverOnce(current.toString(),
                 { preferences.getString(deliveryKey, null) },
                 { preferences.edit().putString(deliveryKey, it).commit() }) {
-                NotificationManagerCompat.from(applicationContext).notifyIfAllowed(
-                    applicationContext, workName(taskId, kind), 0, notification)
+                LatestReminderNotification.notifyReminder(
+                    applicationContext, "task:$taskId:$kind", workName(taskId, kind), 0, notification)
             }
         }
         return Result.success()
@@ -158,14 +157,19 @@ class TaskReminderWorker(
 
         fun cancel(context: Context, taskId: Long) {
             TaskReminderKind.entries.forEach { cancelKind(context.applicationContext, taskId, it) }
-            NotificationManagerCompat.from(context).cancel((taskId % Int.MAX_VALUE).toInt())
+            LatestReminderNotification.cancelReminder(
+                context, "task:$taskId:", null, (taskId % Int.MAX_VALUE).toInt(),
+                matchOwnerPrefix = true
+            )
         }
 
         private fun cancelKind(context: Context, taskId: Long, kind: TaskReminderKind, clearNotification: Boolean = true) {
             WorkManager.getInstance(context).cancelUniqueWork(workName(taskId, kind))
             WorkManager.getInstance(context).cancelUniqueWork(workName(taskId, kind) + "_delivery")
             ExactReminderAlarmScheduler.cancel(context, alarmPendingIntent(context, taskId, kind, null))
-            if (clearNotification) NotificationManagerCompat.from(context).cancel(workName(taskId, kind), 0)
+            if (clearNotification) LatestReminderNotification.cancelReminder(
+                context, "task:$taskId:$kind", workName(taskId, kind), 0
+            )
         }
 
         internal fun reminderTimes(task: TaskEntity, schedule: EffectiveSchoolSchedule): Map<TaskReminderKind, LocalDateTime> =
@@ -175,7 +179,7 @@ class TaskReminderWorker(
             reminderMutex.withLock {
                 val appContext = context.applicationContext
                 val dao = AppDatabase.getInstance(appContext).schedulerDao()
-                val schedule = EffectiveSchoolSchedule.load(dao) ?: return
+                val schedule = EffectiveSchoolSchedule.load(dao, appContext) ?: return
                 // UIが保存前のデータを渡しても、常に確定済みのDBを正とする。
                 val saved = dao.getTaskById(task.id)
                 if (saved == null) cancel(appContext, task.id) else sync(appContext, saved, schedule)
@@ -194,7 +198,7 @@ class TaskReminderWorker(
                 val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 val key = "scheduled:${workName(task.id, kind)}"
                 if (!at.isAfter(now)) {
-                    // Alarm受信でプロセスが起動した際、配信中Workerと1分後のフォールバックを消さない。
+                    // Alarm受信でプロセスが起動した際、配信中Workerと直後のフォールバックを消さない。
                     val previouslyScheduled = preferences.getString(key, null)?.substringBefore('|') == at.toString()
                     if (!previouslyScheduled || !now.isBefore(at.plusMinutes(15))) {
                         cancelKind(context, task.id, kind, clearNotification = false)
@@ -203,7 +207,7 @@ class TaskReminderWorker(
                 }
                 val exact = ExactReminderAlarmScheduler.schedule(context, at,
                     alarmPendingIntent(context, task.id, kind, at))
-                val fallback = if (exact) at.plusMinutes(1) else at
+                val fallback = ReminderSchedulingPolicy.fallbackAt(at, exact)
                 val data = reminderData(task.id, kind, at)
                 val request = OneTimeWorkRequestBuilder<TaskReminderWorker>().setInputData(data)
                     .setInitialDelay(Duration.between(now, fallback).toMillis().coerceAtLeast(0), TimeUnit.MILLISECONDS)
@@ -219,7 +223,7 @@ class TaskReminderWorker(
             reminderMutex.withLock {
                 val appContext = context.applicationContext
                 val dao = AppDatabase.getInstance(appContext).schedulerDao()
-                val schedule = EffectiveSchoolSchedule.load(dao) ?: return
+                val schedule = EffectiveSchoolSchedule.load(dao, appContext) ?: return
                 val tasks = dao.getTasksOnce()
                 val preferences = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 val ids = tasks.map { it.id.toString() }.toSet()

@@ -64,7 +64,8 @@ class SyncButtonSettingsTest {
             assertFalse(dao.getSettings()!!.showSyncButton)
             repository.toggleShowSyncButton(true)
             val backup = JSONObject(repository.exportAllData())
-            assertEquals(18, backup.getInt("version"))
+            // SchedulerDataTransfer.CURRENT_EXPORT_VERSION（privateのため参照不可）と一致させる。
+            assertEquals(20, backup.getInt("version"))
             assertTrue(backup.getJSONObject("settings").getBoolean("showSyncButton"))
             assertFalse(repository.exportSyncPayload().toString().contains("showSyncButton"))
             repository.toggleShowSyncButton(false)

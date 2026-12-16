@@ -26,6 +26,8 @@ import jp.linkserver.nittcsc.data.SyncProfileEntity
 import jp.linkserver.nittcsc.data.SyncRegisteredDeviceEntity
 import jp.linkserver.nittcsc.data.TaskEntity
 import jp.linkserver.nittcsc.data.UiDesignMode
+import jp.linkserver.nittcsc.logic.CalendarDayOverride
+import jp.linkserver.nittcsc.logic.CalendarDayOverrideState
 import jp.linkserver.nittcsc.logic.ExportRange
 import jp.linkserver.nittcsc.logic.InitialSetupDraft
 import jp.linkserver.nittcsc.logic.forTimetable
@@ -78,7 +80,8 @@ private data class CoreDataState(
     val incompletePlans: List<PlanEntity>,
     val lessonNotes: List<LessonNoteEntity>,
     val examDaySchedules: Map<LocalDate, ExamDayScheduleEntity>,
-    val examLessons: Map<Pair<LocalDate, Int>, ExamLessonEntity>
+    val examLessons: Map<Pair<LocalDate, Int>, ExamLessonEntity>,
+    val calendarDayOverrideActive: Boolean = false
 )
 
 private data class SettingsBundle(
@@ -86,7 +89,8 @@ private data class SettingsBundle(
     val dayTypes: List<DayTypeEntity>,
     val longBreaks: List<LongBreakEntity>,
     val changedLessons: List<ChangedLessonEntity>,
-    val lessonNotificationExclusions: List<LessonNotificationExclusionEntity>
+    val lessonNotificationExclusions: List<LessonNotificationExclusionEntity>,
+    val calendarDayOverride: CalendarDayOverrideState = CalendarDayOverrideState()
 )
 
 private data class ExamDataBundle(
@@ -126,7 +130,9 @@ data class SchedulerUiState(
     val uiDesignMode: UiDesignMode = UiDesignMode.MATERIAL_3,
     val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val expressiveWarningAcknowledged: Boolean = false,
-    val appUpdate: GoldyState = GoldyState()
+    val appUpdate: GoldyState = GoldyState(),
+    /** Issue #4: カレンダー判定が有効かつ読み取れている（土曜表示の要否に使う）。 */
+    val calendarDayOverrideActive: Boolean = false
 )
 
 class SchedulerViewModel(
@@ -221,13 +227,18 @@ class SchedulerViewModel(
     private val coreDataFlow: kotlinx.coroutines.flow.Flow<CoreDataState> = combine(
         combine(
             combine(
-                repository.settingsFlow,
-                repository.dayTypesFlow,
-                repository.longBreaksFlow,
-                repository.changedLessonsFlow,
-                repository.lessonNotificationExclusionsFlow
-            ) { settings: SettingsEntity?, dayTypes: List<DayTypeEntity>, longBreaks: List<LongBreakEntity>, changedLessons: List<ChangedLessonEntity>, exclusions: List<LessonNotificationExclusionEntity> ->
-                SettingsBundle(settings, dayTypes, longBreaks, changedLessons, exclusions)
+                combine(
+                    repository.settingsFlow,
+                    repository.dayTypesFlow,
+                    repository.longBreaksFlow,
+                    repository.changedLessonsFlow,
+                    repository.lessonNotificationExclusionsFlow
+                ) { settings: SettingsEntity?, dayTypes: List<DayTypeEntity>, longBreaks: List<LongBreakEntity>, changedLessons: List<ChangedLessonEntity>, exclusions: List<LessonNotificationExclusionEntity> ->
+                    SettingsBundle(settings, dayTypes, longBreaks, changedLessons, exclusions)
+                },
+                repository.calendarDayOverrideFlow
+            ) { bundle, calendarDayOverride ->
+                bundle.copy(calendarDayOverride = calendarDayOverride)
             },
             repository.lessonsFlow,
             repository.tasksFlow,
@@ -242,10 +253,22 @@ class SchedulerViewModel(
     ) { base, plans: List<PlanEntity>, incompletePlans: List<PlanEntity>, lessonNotes: List<LessonNoteEntity>, examData: ExamDataBundle ->
         val (baseData, taskPart) = base
         val (lessons, tasks, incompleteTasks) = taskPart
+        // Issue #4: 保存行は変えず表示・判定用にオーバーレイする。
+        // B日（手動）判定のため forTimetable より前に重ねる。
+        val effectiveDayTypes = baseData.settings?.let { settings ->
+            CalendarDayOverride.applyCalendarDayOverride(
+                dayTypes = baseData.dayTypes,
+                state = baseData.calendarDayOverride,
+                enableSaturdayClasses = settings.enableSaturdayClasses,
+                longBreakRanges = baseData.longBreaks.map { it.startDate..it.endDate },
+                termStart = settings.termStart,
+                termEnd = settings.termEnd,
+            )
+        } ?: baseData.dayTypes
         CoreDataState(
             settings = baseData.settings,
-            dayTypeEntities = baseData.dayTypes.map { it.forTimetable(baseData.settings?.enableAbTimetable != false) }.associateBy { it.date },
-            dayTypeMap = baseData.dayTypes.map { it.forTimetable(baseData.settings?.enableAbTimetable != false) }.associate { it.date to it.dayType },
+            dayTypeEntities = effectiveDayTypes.map { it.forTimetable(baseData.settings?.enableAbTimetable != false) }.associateBy { it.date },
+            dayTypeMap = effectiveDayTypes.map { it.forTimetable(baseData.settings?.enableAbTimetable != false) }.associate { it.date to it.dayType },
             longBreaks = baseData.longBreaks,
             changedLessons = baseData.changedLessons.associateBy { it.date to it.slotIndex },
             lessonNotificationExclusions = baseData.lessonNotificationExclusions,
@@ -256,7 +279,8 @@ class SchedulerViewModel(
             incompletePlans = incompletePlans,
             lessonNotes = lessonNotes,
             examDaySchedules = examData.daySchedules.filter { baseData.settings?.enableExamTimetable != false }.associateBy { it.date },
-            examLessons = examData.lessons.filter { baseData.settings?.enableExamTimetable != false }.associateBy { it.date to it.slotIndex }
+            examLessons = examData.lessons.filter { baseData.settings?.enableExamTimetable != false }.associateBy { it.date to it.slotIndex },
+            calendarDayOverrideActive = baseData.calendarDayOverride.active
         )
     }
 
@@ -282,6 +306,7 @@ class SchedulerViewModel(
                 lessonNotes = core.lessonNotes,
                 examDaySchedules = core.examDaySchedules,
                 examLessons = core.examLessons,
+                calendarDayOverrideActive = core.calendarDayOverrideActive,
                 selectedDayOfWeek = dayOfWeek,
                 selectedResultDate = resultDate,
                 initialized = isInitialized
@@ -730,6 +755,10 @@ class SchedulerViewModel(
 
     fun deleteSchedulePreset(id: String) {
         launchRepositoryUpdate { repository.deleteSchedulePreset(id) }
+    }
+
+    fun updateSchedulePresetCalendarRule(id: String, pattern: String, isDefault: Boolean) {
+        launchRepositoryUpdate { repository.updateSchedulePresetCalendarRule(id, pattern, isDefault) }
     }
 
     fun updateLessonNotificationCustomization(config: jp.linkserver.nittcsc.data.LessonNotificationCustomization) {

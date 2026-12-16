@@ -46,6 +46,43 @@ internal const val CLOUD_SYNC_MAX_RETRY_COUNT = 5
 internal fun shouldRetryCloudSync(runAttemptCount: Int): Boolean =
     runAttemptCount < CLOUD_SYNC_MAX_RETRY_COUNT
 
+/** 通知の何分前に同期を確認するか。通知時刻そのものは同期待ちで遅らせない。 */
+internal const val PRE_NOTIFICATION_SYNC_LEAD_MS = 5 * 60_000L
+
+/** 変更入力後の自動同期までの集約待ち。連続保存を1回の同期にまとめる。 */
+internal const val CHANGE_SYNC_DEBOUNCE_MS = 1_500L
+
+/**
+ * 通知 [triggerAtMillis] に対する事前同期時刻。リード時間を過ぎていたら null
+ * （その通知は定刻の syncAlongsideNotification に任せ、即時アラームの連鎖を作らない）。
+ */
+internal fun preNotificationSyncAt(
+    triggerAtMillis: Long,
+    nowMillis: Long,
+    leadMs: Long = PRE_NOTIFICATION_SYNC_LEAD_MS
+): Long? {
+    val candidate = triggerAtMillis - leadMs
+    return if (candidate > nowMillis) candidate else null
+}
+
+/** 事前同期アラームは最直近の1件だけ保持する。既存が過去か、候補の方が早いときだけ置き換える。 */
+internal fun shouldReplacePreNotificationSync(
+    existingAtMillis: Long,
+    candidateAtMillis: Long,
+    nowMillis: Long
+): Boolean = candidateAtMillis > nowMillis &&
+    (existingAtMillis <= nowMillis || candidateAtMillis < existingAtMillis)
+
+/**
+ * 即時同期Workは KEEP で集約する（実行時に最新状態を読むため、待機中の1件で足りる）。
+ * ただし実行中に生じたローカル変更（dirty残存）はそのWorkでは送れていないので、
+ * 成功直後に限り追加で1回だけ積む。RETRY はWork自身のバックオフ再試行が担う。
+ */
+internal fun shouldEnqueueSyncFollowUp(
+    disposition: CloudSyncDisposition,
+    localDirty: Boolean
+): Boolean = disposition == CloudSyncDisposition.SUCCESS && localDirty
+
 internal fun cloudSyncDispositionForMegaError(code: Int?): CloudSyncDisposition =
     when (code) {
         // Authentication/session errors require user action; retrying in the background is wasteful.

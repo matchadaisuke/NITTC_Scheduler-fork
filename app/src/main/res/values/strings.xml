@@ -580,6 +580,8 @@
     <string name="dialog_expressive_warning_body">Material 3 Expressiveは試験運用中です。一部の画面やアニメーションが変更され、将来の更新でデザインが変わる場合があります。</string>
     <string name="section_task_plan_settings">カレンダー連携</string>
     <string name="section_notification_settings">通知設定</string>
+    <string name="label_keep_latest_notification_only">最新の通知のみ保持する</string>
+    <string name="desc_keep_latest_notification_only">課題・予定・授業・登校前/下校前の通知は最新の1件だけを表示し、古い通知は上書きします。Live Updatesやダウンロード等の通知は対象外です。</string>
     <string name="label_lesson_start_notification">授業通知をオン</string>
     <string name="desc_lesson_start_notification">授業の開始前・終了前通知をまとめて有効にします</string>
     <string name="label_lesson_notification_children">通知ごとの設定</string>
@@ -662,6 +664,21 @@
     <string name="dialog_lesson_calendar_sync_title">時間割のカレンダー同期</string>
     <string name="dialog_lesson_calendar_sync_message">カレンダーに追加する、時間割の範囲を設定します</string>
     <string name="btn_enable_sync">同期を有効化</string>
+    <string name="label_calendar_day_override">カレンダーで登校日・休日を自動判定</string>
+    <string name="desc_calendar_day_override">端末に同期・表示されているカレンダー（Googleカレンダー含む）の予定名で判定します。登校予定のある土曜だけ授業日にし、休日予定のある平日は休みにします。土曜の時間割を使う場合は「土曜授業」もオンにしてください。手動で設定したA/B日・休日・試験日は上書きしません。</string>
+    <string name="label_calendar_day_override_school_pattern">登校日の予定名パターン（正規表現）</string>
+    <string name="desc_calendar_day_override_school_pattern">予定名が一致した日を授業日にします。空欄で無効。</string>
+    <string name="label_calendar_day_override_holiday_pattern">休日の予定名パターン（正規表現）</string>
+    <string name="desc_calendar_day_override_holiday_pattern">予定名が一致した日を休日にします。空欄で無効。同日に両方一致した場合は休日を優先します。</string>
+    <string name="msg_calendar_day_override_permission_denied">カレンダーの読み取り権限がないため、自動判定はオフのままです。</string>
+    <string name="msg_calendar_day_override_no_permission">カレンダーの読み取り権限がありません。許可されるまで従来の判定（土曜授業設定どおり）に戻ります。</string>
+    <string name="btn_calendar_day_override_grant_permission">カレンダー権限を許可</string>
+    <string name="msg_calendar_day_override_unreadable">カレンダーを読み取れませんでした。従来の判定に戻っています。端末にカレンダーが同期・表示されているか確認してください。</string>
+    <string name="msg_calendar_day_override_status">直近の確認: %1$s／判定に使う予定: %2$d日分</string>
+    <string name="btn_calendar_day_override_refresh">今すぐ確認</string>
+    <string name="msg_calendar_day_override_invalid_pattern">正規表現が正しくありません。保存しませんでした。</string>
+    <string name="msg_calendar_day_override_pattern_too_long">パターンが長すぎます（200文字まで）。保存しませんでした。</string>
+    <string name="msg_calendar_day_override_both_empty">登校日と休日のパターンを両方空にはできません。保存しませんでした。</string>
     <string name="label_clear_app_calendar_events">このアプリがカレンダーに追加したものを削除</string>
     <string name="dialog_clear_app_calendar_events_title">カレンダー予定を一括削除</string>
     <string name="dialog_clear_app_calendar_events_message">削除する種類を選択してください。設定は変更されないため、同期がオンのままだと今後再追加されることがあります。</string>
@@ -1249,4 +1266,12 @@
     <string name="settings_open_failed">設定を開けませんでした</string>
     <string name="goldy_update_view">更新内容を確認</string>
     <string name="goldy_update_loading">更新情報を読み込み中…</string>
+    <string name="schedule_preset_calendar_auto_description">当日のカレンダー予定に判定文字列（正規表現可）が含まれると、その時程へ自動で切り替えます。空欄の場合はプリセット名で判定します。複数の時程に一致した日や、カレンダーの読み取り権限がない場合は切り替えません。</string>
+    <string name="schedule_preset_calendar_pattern_label">カレンダー判定文字列</string>
+    <string name="schedule_preset_calendar_pattern_placeholder">例: 4時間授業|短縮</string>
+    <string name="schedule_preset_calendar_default">一致する予定がない日はこの時程（通常）に戻す</string>
+    <string name="schedule_preset_calendar_save_rule">判定を保存</string>
+    <string name="schedule_preset_calendar_permission_missing">カレンダーの読み取り権限が許可されていないため、自動切替は動作しません。下のボタンから許可してください。</string>
+    <string name="schedule_preset_calendar_no_default_warning">「一致する予定がない日はこの時程（通常）に戻す」が未設定です。自動切替した時程は、判定が外れた日に自動切替前の時程へ戻ります。</string>
+    <string name="msg_calendar_pattern_matches_empty">空の文字列にも一致するパターンは使えません（すべての予定に一致してしまいます）。保存しませんでした。</string>
 </resources>

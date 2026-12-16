@@ -31,6 +31,8 @@ class WidgetUpdateReceiver : BroadcastReceiver() {
                     try {
                         val clockChanged = intent.action == Intent.ACTION_TIME_CHANGED ||
                             intent.action == Intent.ACTION_TIMEZONE_CHANGED || intent.action == Intent.ACTION_BOOT_COMPLETED
+                        // Issue #8: 日付変更・起動直後に当日の時程を判定してから組み直す。
+                        jp.linkserver.nittcsc.calendar.CalendarScheduleAutoSwitch.checkToday(appContext)
                         NotificationRebuildCoordinator.rebuild(
                             appContext,
                             intent.action ?: "system_event",

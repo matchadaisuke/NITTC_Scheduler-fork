@@ -38,4 +38,12 @@ class SchoolTripReminderPolicyTest {
         assertEquals(SchoolTripDelivery.DELIVER, schoolTripDeliveryDecision(at.plusMinutes(20), at, base))
         assertEquals(SchoolTripDelivery.TOO_LATE, schoolTripDeliveryDecision(base.plusMinutes(1), at, base))
     }
+
+    @Test
+    fun zeroMinutesDeliveryAllowsSmallDelayOnly() {
+        val base = LocalDateTime.of(2026, 11, 17, 15, 45)
+        assertEquals(SchoolTripDelivery.DELIVER, schoolTripDeliveryDecision(base, base, base))
+        assertEquals(SchoolTripDelivery.DELIVER, schoolTripDeliveryDecision(base.plusSeconds(60), base, base))
+        assertEquals(SchoolTripDelivery.TOO_LATE, schoolTripDeliveryDecision(base.plusSeconds(61), base, base))
+    }
 }

@@ -2,8 +2,11 @@ package jp.linkserver.nittcsc.data
 
 import jp.linkserver.nittcsc.InternalFeatureFlags
 import jp.linkserver.nittcsc.logic.CLASS_SLOTS
+import jp.linkserver.nittcsc.logic.CalendarDayOverride
+import jp.linkserver.nittcsc.logic.CalendarDayOverrideState
 import jp.linkserver.nittcsc.logic.InitialSetupDraft
 import jp.linkserver.nittcsc.logic.forTimetable
+import jp.linkserver.nittcsc.logic.validateCalendarRulePattern
 import jp.linkserver.nittcsc.logic.ExportRange
 import jp.linkserver.nittcsc.logic.GeneratedLesson
 import jp.linkserver.nittcsc.logic.JapaneseHolidayCalculator
@@ -21,6 +24,7 @@ import jp.linkserver.nittcsc.logic.shouldAdvanceAcademicYear
 import jp.linkserver.nittcsc.logic.timetableTermForDate
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -37,8 +41,6 @@ class SchedulerRepository(
     private val dataTransfer = SchedulerDataTransfer(this, db)
 
     companion object {
-        private const val CURRENT_EXPORT_VERSION = 18
-        private const val MIN_SUPPORTED_IMPORT_VERSION = 1
         private const val MAX_FUTURE_META_DRIFT_MS = 5 * 60 * 1000L
         const val DATASET_TASKS = "tasks"
         const val DATASET_PLANS = "plans"
@@ -70,6 +72,40 @@ class SchedulerRepository(
     val expressiveWarningAcknowledgedFlow: Flow<Boolean> =
         uiDesignPreferences.expressiveWarningAcknowledged
     val dayTypesFlow: Flow<List<DayTypeEntity>> = dao.observeDayTypes()
+    /** Issue #4: 端末ローカルのカレンダー判定状態（同期対象外）。 */
+    val calendarDayOverrideFlow: StateFlow<CalendarDayOverrideState> =
+        CalendarDayOverrideStore.stateFlow
+
+    /**
+     * 保存行へカレンダー判定を重ねた実効 DayType 一覧。
+     * 手動編集（toggleDayType 等）は保存行そのものを扱うため、ここを通さない。
+     */
+    internal suspend fun effectiveDayTypes(settings: SettingsEntity): Map<LocalDate, DayTypeEntity> =
+        CalendarDayOverride.applyCalendarDayOverride(
+            dayTypes = dao.getDayTypesOnce(),
+            state = CalendarDayOverrideStore.current(),
+            enableSaturdayClasses = settings.enableSaturdayClasses,
+            longBreakRanges = dao.getLongBreaksOnce().map { it.startDate..it.endDate },
+            termStart = settings.termStart,
+            termEnd = settings.termEnd,
+        ).associateBy { it.date }
+
+    internal suspend fun effectiveDayTypeEntity(
+        date: LocalDate,
+        settings: SettingsEntity? = null,
+    ): DayTypeEntity? {
+        val stored = dao.getDayType(date)
+        val state = CalendarDayOverrideStore.current()
+        if (!state.active) return stored
+        val resolvedSettings = settings ?: dao.getSettings() ?: return stored
+        return CalendarDayOverride.resolveDayTypeEntity(
+            stored = stored,
+            date = date,
+            state = state,
+            enableSaturdayClasses = resolvedSettings.enableSaturdayClasses,
+            isLongBreak = dao.getLongBreaksOnce().any { date in it.startDate..it.endDate },
+        )
+    }
     val cancelledLessonsFlow: Flow<List<CancelledLessonEntity>> = dao.observeCancelledLessons()
     val changedLessonsFlow: Flow<List<ChangedLessonEntity>> = dao.observeChangedLessons()
     val lessonNotesFlow: Flow<List<LessonNoteEntity>> = dao.observeLessonNotes()
@@ -574,7 +610,10 @@ class SchedulerRepository(
         val presets = current.schedulePresets().toMutableList()
         val existingIndex = presets.indexOfFirst { it.name.equals(normalizedName, ignoreCase = true) }
         val id = presets.getOrNull(existingIndex)?.id ?: java.util.UUID.randomUUID().toString()
-        val preset = SchedulePreset.fromSettings(current, id, normalizedName)
+        val preset = SchedulePreset.fromSettings(current, id, normalizedName).copy(
+            calendarPattern = presets.getOrNull(existingIndex)?.calendarPattern.orEmpty(),
+            isCalendarDefault = presets.getOrNull(existingIndex)?.isCalendarDefault ?: false
+        )
         if (existingIndex >= 0) {
             presets[existingIndex] = preset
         } else if (presets.size < 5) {
@@ -594,9 +633,51 @@ class SchedulerRepository(
         )
     }
 
-    suspend fun applySchedulePreset(id: String) {
+    /** カレンダー自動切替の対応付けを更新する。既定（通常）は最大1件に保つ。 */
+    suspend fun updateSchedulePresetCalendarRule(id: String, pattern: String, isDefault: Boolean) {
+        // 空一致・不正な正規表現は保存しない（UI でも検証する二重防御）。
+        if (validateCalendarRulePattern(pattern) != null) return
         val current = dao.getSettings() ?: return
-        val preset = current.schedulePresets().firstOrNull { it.id == id } ?: return
+        val presets = current.schedulePresets().map { preset ->
+            when {
+                preset.id == id -> preset.copy(
+                    calendarPattern = pattern.trim().take(200),
+                    isCalendarDefault = isDefault
+                )
+                isDefault -> preset.copy(isCalendarDefault = false)
+                else -> preset
+            }
+        }
+        dao.upsertSettings(current.copy(schedulePresetsJson = encodeSchedulePresets(presets)))
+    }
+
+    /** 実際に設定を変更した場合のみ true（自動切替の再適用・通知再登録の空回り防止）。 */
+    suspend fun applySchedulePreset(id: String): Boolean {
+        val current = dao.getSettings() ?: return false
+        val preset = current.schedulePresets().firstOrNull { it.id == id } ?: return false
+        return applyScheduleFields(preset)
+    }
+
+    /**
+     * 時程フィールドだけを全体設定へ反映する。カレンダー自動切替が
+     * 「自動適用前の時程」スナップショット（端末ローカル保持）を復元する
+     * ときにも使う。実際に変更した場合のみ true。
+     */
+    suspend fun applyScheduleFields(preset: SchedulePreset): Boolean {
+        val current = dao.getSettings() ?: return false
+        if (current.periodsPerDay == preset.periodsPerDay &&
+            current.periodDurationMin == preset.periodDurationMin &&
+            current.breakBetweenPeriodsMin == preset.breakBetweenPeriodsMin &&
+            current.lunchBreakMin == preset.lunchBreakMin &&
+            current.lunchAfterPeriod == preset.lunchAfterPeriod.coerceIn(0, preset.periodsPerDay) &&
+            current.firstPeriodStartHour == preset.firstPeriodStartHour &&
+            current.firstPeriodStartMinute == preset.firstPeriodStartMinute &&
+            current.periodLabelStyle == preset.periodLabelStyle &&
+            current.arrivalHour == preset.arrivalHour &&
+            current.arrivalMinute == preset.arrivalMinute &&
+            current.departureHour == preset.departureHour &&
+            current.departureMinute == preset.departureMinute
+        ) return false
         dao.upsertSettings(
             current.copy(
                 periodsPerDay = preset.periodsPerDay,
@@ -615,6 +696,7 @@ class SchedulerRepository(
             )
         )
         ensureLessonRows()
+        return true
     }
 
     suspend fun updateLessonNotificationCustomization(config: LessonNotificationCustomization) {
@@ -999,7 +1081,7 @@ class SchedulerRepository(
         syncDayTypes()
 
         val settings = dao.getSettings() ?: return emptyList()
-        val dayTypeMap = dao.getDayTypesOnce().associateBy { it.date }
+        val dayTypeMap = effectiveDayTypes(settings)
         val lessons = dao.getLessonsOnce().map { it.forTimetable(settings.enableAbTimetable) }
             .associateBy { it.lessonKey() }
         val cancelledLessons = dao.getCancelledLessonsOnce()
@@ -1019,11 +1101,19 @@ class SchedulerRepository(
                 // 平日: 今日〜今週金曜 / 土日: 次週月曜〜次週金曜
                 val startDate = when (today.dayOfWeek) {
                     DayOfWeek.SUNDAY -> today.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
-                    DayOfWeek.SATURDAY -> if (settings.enableSaturdayClasses) today else today.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
+                    DayOfWeek.SATURDAY -> if (
+                        settings.enableSaturdayClasses ||
+                        (CalendarDayOverrideStore.current().active &&
+                            dayTypeMap[today]?.dayType != DayType.HOLIDAY)
+                    ) today else today.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
                     else -> today
                 }
                 val weekStart = startDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                val weekEnd = weekStart.plusDays(if (settings.enableSaturdayClasses) 5 else 4)
+                val weekEnd = weekStart.plusDays(
+                    if (settings.enableSaturdayClasses ||
+                        CalendarDayOverrideStore.current().active
+                    ) 5 else 4
+                )
                 maxOf(startDate, settings.termStart)..minOf(weekEnd, settings.termEnd)
             }
         }
@@ -1168,12 +1258,12 @@ class SchedulerRepository(
 
     private suspend fun resolveBaseLessonForDate(date: LocalDate, slotIndex: Int): ResolvedLesson? {
         if (date.dayOfWeek == DayOfWeek.SUNDAY) return null
-        val dayTypeEntity = dao.getDayType(date)
+        val settings = dao.getSettings()
+        val dayTypeEntity = effectiveDayTypeEntity(date, settings)
         val dayType = dayTypeEntity?.dayType ?: DayType.A
         if (dayType == DayType.HOLIDAY) return null
         val lessonDayOfWeek = dayTypeEntity?.overrideLessonDayOfWeek ?: date.dayOfWeek.value
         val lessonDayType = dayTypeEntity?.overrideLessonDayType ?: dayType
-        val settings = dao.getSettings()
         val timetableTerm = timetableTermForDate(
             date,
             settings?.enableSemesterTimetables == true,
@@ -1191,7 +1281,7 @@ class SchedulerRepository(
 
     private suspend fun resolveEffectiveLessonForDate(date: LocalDate, slotIndex: Int): ResolvedLesson? {
         if (date.dayOfWeek == DayOfWeek.SUNDAY) return null
-        val dayType = dao.getDayType(date)?.dayType ?: DayType.A
+        val dayType = effectiveDayTypeEntity(date)?.dayType ?: DayType.A
         if (dayType == DayType.HOLIDAY) return null
         return applyChangedLesson(
             baseLesson = resolveBaseLessonForDate(date, slotIndex),
@@ -1430,7 +1520,7 @@ class SchedulerRepository(
         ) ?: return null
 
         // useTeacherMatchingがfalseの場合はSUBJECT_ONLYで学科のみを使う
-        val dayType = dao.getDayType(targetDate)?.dayType ?: DayType.A
+        val dayType = effectiveDayTypeEntity(targetDate, settings)?.dayType ?: DayType.A
         val resolved = resolveLesson(dayType, lesson.forTimetable(settings?.enableAbTimetable != false)) ?: return null
 
         return if (task.useTeacherMatching) {
@@ -1494,7 +1584,7 @@ class SchedulerRepository(
             for (date in fromDate.toDateRange(settings.termEnd)) {
                 if (date.dayOfWeek == DayOfWeek.SUNDAY) continue
 
-                val dayTypeEntity = dao.getDayType(date)
+                val dayTypeEntity = effectiveDayTypeEntity(date, settings)
                 val dayType = dayTypeEntity?.dayType ?: DayType.A
                 if (dayType == DayType.HOLIDAY) continue
 
@@ -1549,7 +1639,7 @@ class SchedulerRepository(
                     continue
                 }
 
-                val dayTypeEntity = dao.getDayType(date)
+                val dayTypeEntity = effectiveDayTypeEntity(date, settings)
                 val dayType = dayTypeEntity?.dayType ?: DayType.A
                 if (dayType == DayType.HOLIDAY) {
                     date = date.minusDays(1)
@@ -1605,7 +1695,7 @@ class SchedulerRepository(
         val startDate = fromDate
 
         suspend fun searchToday(requireTeacherMatch: Boolean): Pair<LocalDate, LocalTime>? {
-            val dayTypeEntity = dao.getDayType(startDate)
+            val dayTypeEntity = effectiveDayTypeEntity(startDate, settings)
             val dayType = dayTypeEntity?.dayType ?: DayType.A
             if (startDate.dayOfWeek != DayOfWeek.SUNDAY && dayType != DayType.HOLIDAY) {
                 for (slot in slots) {
@@ -1634,7 +1724,7 @@ class SchedulerRepository(
             for (date in startDate.plusDays(1).toDateRange(settings.termEnd)) {
                 if (date.dayOfWeek == DayOfWeek.SUNDAY) continue
 
-                val dayTypeEntity = dao.getDayType(date)
+                val dayTypeEntity = effectiveDayTypeEntity(date, settings)
                 val dayType = dayTypeEntity?.dayType ?: DayType.A
                 if (dayType == DayType.HOLIDAY) continue
 
@@ -1709,12 +1799,28 @@ class SchedulerRepository(
 
     suspend fun exportSyncPayload(): org.json.JSONObject = dataTransfer.exportSyncPayload()
 
-    suspend fun applySyncPayload(payload: org.json.JSONObject) {
+    /** 戻り値は隔離した不正な時間割行の件数（0なら全件適用）。 */
+    suspend fun applySyncPayload(payload: org.json.JSONObject): Int =
         db.withTransaction { dataTransfer.applySyncPayload(payload) }
-    }
 
     suspend fun importAllData(json: String, requireSettings: Boolean = false) {
         dataTransfer.importAllData(json, requireSettings)
+    }
+
+    /**
+     * MEGAスナップショット（全体payload + syncPayload）を1トランザクションで適用する。
+     * 途中で失敗したら全体をロールバックし、半端に取り込んだ状態で
+     * 次回も同じリモートに失敗し続けることを防ぐ。
+     * 戻り値は隔離した不正な時間割行の件数。
+     */
+    suspend fun importCloudSnapshot(
+        payload: String,
+        syncPayload: org.json.JSONObject?
+    ): Int = db.withTransaction {
+        dataTransfer.importAllData(payload, requireSettings = true)
+        // Version 3 keeps per-dataset metadata beside the full backup payload.
+        // Restore it after legacy import timestamps have been generated.
+        syncPayload?.let { dataTransfer.applySyncPayload(it) } ?: 0
     }
 }
 

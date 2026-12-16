@@ -14,6 +14,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -23,11 +27,13 @@ import jp.linkserver.nittcsc.data.LessonNotificationCustomization
 import jp.linkserver.nittcsc.data.LessonNotificationTrigger
 import jp.linkserver.nittcsc.data.SettingsEntity
 import jp.linkserver.nittcsc.data.lessonNotificationCustomization
+import jp.linkserver.nittcsc.reminder.LatestReminderNotification
 import jp.linkserver.nittcsc.reminder.canPostAppNotifications
 import jp.linkserver.nittcsc.ui.components.AppSettingsCategory
 import jp.linkserver.nittcsc.ui.components.AppSettingsGroup
 import jp.linkserver.nittcsc.ui.components.AppSettingsScaffold
 import jp.linkserver.nittcsc.ui.components.NavigationPreferenceRow
+import jp.linkserver.nittcsc.ui.components.SwitchPreferenceRow
 import jp.linkserver.nittcsc.ui.theme.LocalUiDesignMode
 import jp.linkserver.nittcsc.data.UiDesignMode
 
@@ -49,8 +55,23 @@ internal fun NotificationSettingsList(
     onOpen: (NotificationSettingsPage) -> Unit
 ) {
     val config = settings?.lessonNotificationCustomization()
+    val context = LocalContext.current
+    var keepLatestOnly by remember {
+        mutableStateOf(LatestReminderNotification.isEnabled(context))
+    }
     AppSettingsCategory(title = stringResource(R.string.section_notification_settings))
     AppSettingsGroup {
+        item("keep_latest_notification_only") {
+            SwitchPreferenceRow(
+                title = stringResource(R.string.label_keep_latest_notification_only),
+                summary = stringResource(R.string.desc_keep_latest_notification_only),
+                checked = keepLatestOnly,
+                onCheckedChange = { enabled ->
+                    keepLatestOnly = enabled
+                    LatestReminderNotification.setEnabled(context, enabled)
+                }
+            )
+        }
         NotificationSettingsPage.entries.forEach { page ->
             item("notification_page_${page.name}") {
                 val summary = when (page) {

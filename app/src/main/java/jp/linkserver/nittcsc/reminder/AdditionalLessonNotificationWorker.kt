@@ -9,7 +9,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
@@ -20,7 +19,9 @@ import androidx.work.WorkerParameters
 import jp.linkserver.nittcsc.MainActivity
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.sync.CloudFileSyncManager
+import jp.linkserver.nittcsc.sync.PreNotificationSyncScheduler
 import jp.linkserver.nittcsc.data.AppDatabase
+import jp.linkserver.nittcsc.data.CalendarDayOverrideStore
 import jp.linkserver.nittcsc.data.ChangedLessonEntity
 import jp.linkserver.nittcsc.data.DayType
 import jp.linkserver.nittcsc.data.DayTypeEntity
@@ -37,6 +38,7 @@ import jp.linkserver.nittcsc.data.hasEnteredContent
 import jp.linkserver.nittcsc.data.lessonKey
 import jp.linkserver.nittcsc.data.lessonNotificationCustomization
 import jp.linkserver.nittcsc.data.renderLessonNotificationTemplate
+import jp.linkserver.nittcsc.logic.CalendarDayOverride
 import jp.linkserver.nittcsc.logic.ClassSlot
 import jp.linkserver.nittcsc.logic.JapaneseHolidayCalculator
 import jp.linkserver.nittcsc.logic.LessonKey
@@ -123,6 +125,7 @@ class AdditionalLessonNotificationWorker(
         private const val KEY_TRIGGER = "trigger"
         private const val HORIZON_DAYS = ReminderSchedulingPolicy.LESSON_ALARM_HORIZON_DAYS
         private const val ALARM_PREFS = "additional_lesson_notification_alarms"
+        internal const val DELIVERY_PREFS = "additional_lesson_notification_deliveries"
         private const val ALARM_KEYS = "scheduled_alarm_keys"
         private val rescheduleMutex = Mutex()
 
@@ -134,8 +137,23 @@ class AdditionalLessonNotificationWorker(
                     cancelScheduledAlarms(appContext)
                 }
                 val snapshot = loadSnapshot(appContext) ?: return@withLock
-                if (!snapshot.settings.lessonStartNotificationEnabled) return@withLock
+                if (!snapshot.settings.lessonStartNotificationEnabled) {
+                    // 機能OFF時は表示中の追加通知（最新ID）も消す。
+                    LatestReminderNotification.cancelLatestReminderIf(appContext) {
+                        it.startsWith("additional:")
+                    }
+                    return@withLock
+                }
                 val specs = triggerSpecs(snapshot.settings).filter { it.trigger.enabled }
+                // 無効化・削除されたトリガーの表示中通知だけを消す（有効なものは残す）。
+                val enabledKeys = specs.mapTo(mutableSetOf()) { it.key }
+                val inactiveKeys = setOf("start2", "end1", "end2") - enabledKeys
+                if (inactiveKeys.isNotEmpty()) {
+                    LatestReminderNotification.cancelLatestReminderIf(appContext) { owner ->
+                        owner.startsWith("additional:") &&
+                            inactiveKeys.any { owner.endsWith(":$it") }
+                    }
+                }
                 if (specs.isEmpty()) return@withLock
                 val today = LocalDate.now()
                 val now = LocalDateTime.now(ZoneId.systemDefault())
@@ -143,8 +161,25 @@ class AdditionalLessonNotificationWorker(
                 if (endDate.isBefore(today)) return@withLock
 
                 for (date in dateRange(today, endDate)) {
-                    entriesForDate(date, snapshot).forEach { entry ->
+                    val entries = entriesForDate(date, snapshot)
+                    if (entries.isEmpty()) {
+                        // 休日化・全休講でその日の授業が無くなったら、表示中の
+                        // その日の追加通知（最新ID）を消す。
+                        LatestReminderNotification.cancelLatestReminderIf(appContext) {
+                            it.startsWith("additional:$date:")
+                        }
+                    }
+                    entries.forEach { entry ->
                         if (entry.lesson.subject.isBlank() || isExcludedAdditional(entry.lesson, snapshot.exclusions)) {
+                            // 除外・空欄化された授業の表示中通知を最新IDまで追随して消す。
+                            specs.forEach { spec ->
+                                LatestReminderNotification.cancelReminder(
+                                    appContext,
+                                    "additional:$date:${entry.slot.index}:${spec.key}",
+                                    null,
+                                    notificationId(date, entry.slot.index, spec.ordinal)
+                                )
+                            }
                             return@forEach
                         }
                         specs.forEach { spec ->
@@ -153,7 +188,11 @@ class AdditionalLessonNotificationWorker(
                                 if (spec.moment == AdditionalNotificationMoment.START) entry.slot.start else entry.slot.end
                             )
                             val notificationAt = target.minusMinutes(spec.trigger.minutesBefore.toLong())
-                            if (!notificationAt.isAfter(now)) return@forEach
+                            // 再構築が通知時刻を跨いでも、授業開始通知と同じ60秒猶予内は
+                            // 即時Workerで追い付かせる（配信側の時刻判定＋台帳が最終判定）。
+                            if (!ReminderSchedulingPolicy.shouldScheduleAfterRebuild(now, notificationAt)) {
+                                return@forEach
+                            }
                             val exact = scheduleExactAlarm(
                                 appContext,
                                 date,
@@ -162,7 +201,7 @@ class AdditionalLessonNotificationWorker(
                                 spec.ordinal,
                                 notificationAt
                             )
-                            val fallback = if (exact) notificationAt.plusMinutes(1) else notificationAt
+                            val fallback = ReminderSchedulingPolicy.fallbackAt(notificationAt, exact)
                             val delayMillis = Duration.between(now, fallback).toMillis().coerceAtLeast(0L)
                             val request = OneTimeWorkRequestBuilder<AdditionalLessonNotificationWorker>()
                                 .setInputData(workData(date, entry.slot.index, spec.key))
@@ -273,6 +312,8 @@ class AdditionalLessonNotificationWorker(
                 val keys = preferences.getStringSet(ALARM_KEYS, emptySet()).orEmpty().toMutableSet()
                 keys += "$date|$slotIndex|$triggerKey|$ordinal"
                 preferences.edit().putStringSet(ALARM_KEYS, keys).apply()
+                // 通知の5分前に同期を確認する（通知時刻そのものは同期待ちで遅らせない）。
+                PreNotificationSyncScheduler.scheduleFor(context, triggerAtMillis)
                 true
             }.getOrDefault(false)
         }
@@ -367,6 +408,15 @@ private suspend fun deliverAdditionalNotification(
         LocalDateTime.now(ZoneId.systemDefault()),
         target
     ).toMillis()
+    // 「○分前」設定が対象時刻を過ぎて届く場合は配信しない（0分前設定のみ60秒まで許容）。
+    if (!jp.linkserver.nittcsc.logic.shouldDeliverLessonNotification(
+            LocalDateTime.now(ZoneId.systemDefault()), notificationAt, target)) {
+        ReminderDebug.log(
+            "additional lesson delivery skipped date=$date slotIndex=$slotIndex " +
+                "triggerKey=$triggerKey reason=late remainingMillis=$remainingMillis"
+        )
+        return false
+    }
     if (remainingMillis < -60_000L) {
         ReminderDebug.log(
             "additional lesson delivery skipped date=$date slotIndex=$slotIndex " +
@@ -374,9 +424,26 @@ private suspend fun deliverAdditionalNotification(
         )
         return false
     }
+    // Alarm直接配信とフォールバックWorker・再構築跨ぎの即時Workerの二重投稿を台帳で防ぐ。
+    val ledgerKey = "$notificationAt|$date|$slotIndex|$triggerKey"
+    if (ReminderDeliveryLedger.wasDelivered(
+            context, AdditionalLessonNotificationWorker.DELIVERY_PREFS, ledgerKey
+        )
+    ) {
+        ReminderDebug.log(
+            "additional lesson delivery skipped date=$date slotIndex=$slotIndex " +
+                "triggerKey=$triggerKey reason=already_delivered"
+        )
+        return false
+    }
 
     val next = AdditionalLessonNotificationWorker.findNextLesson(context, date, slotIndex)
-    val values = templateValues(entry, spec.trigger.minutesBefore, next)
+    val displayMinutes = when {
+        spec.trigger.minutesBefore <= 0 || remainingMillis <= 0L -> 0
+        else -> kotlin.math.ceil(remainingMillis / 60_000.0).toInt()
+            .coerceIn(1, spec.trigger.minutesBefore)
+    }
+    val values = templateValues(entry, displayMinutes, next)
     val config = snapshot.settings.lessonNotificationCustomization()
     val titleTemplate = if (spec.moment == AdditionalNotificationMoment.START) {
         config.startTitleTemplate
@@ -393,9 +460,11 @@ private suspend fun deliverAdditionalNotification(
     }
     val body = renderLessonNotificationTemplate(bodyTemplate, values).ifBlank {
         if (spec.moment == AdditionalNotificationMoment.START) {
-            "あと${spec.trigger.minutesBefore}分で${entry.lesson.subject}が始まります。"
+            if (displayMinutes <= 0) "まもなく${entry.lesson.subject}が始まります。"
+            else "あと${displayMinutes}分で${entry.lesson.subject}が始まります。"
         } else {
-            "あと${spec.trigger.minutesBefore}分で${entry.lesson.subject}が終わります。"
+            if (displayMinutes <= 0) "まもなく${entry.lesson.subject}が終わります。"
+            else "あと${displayMinutes}分で${entry.lesson.subject}が終わります。"
         }
     }
 
@@ -426,8 +495,24 @@ private suspend fun deliverAdditionalNotification(
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)
         .build()
-    val posted = NotificationManagerCompat.from(context)
-        .notifyIfAllowed(context, notificationId, notification)
+    val posted = ReminderDeliveryLedger.withLock {
+        if (ReminderDeliveryLedger.wasDelivered(
+                context, AdditionalLessonNotificationWorker.DELIVERY_PREFS, ledgerKey
+            )
+        ) {
+            false
+        } else {
+            val result = LatestReminderNotification.notifyReminder(
+                context, "additional:$date:$slotIndex:$triggerKey", null, notificationId, notification
+            )
+            if (result) {
+                ReminderDeliveryLedger.markDelivered(
+                    context, AdditionalLessonNotificationWorker.DELIVERY_PREFS, ledgerKey
+                )
+            }
+            result
+        }
+    }
     if (posted) CloudFileSyncManager.requestSync(context)
     ReminderDebug.log(
         "additional lesson delivery finished date=$date slotIndex=$slotIndex " +
@@ -439,7 +524,15 @@ private suspend fun deliverAdditionalNotification(
 internal suspend fun loadSnapshot(context: Context): NotificationScheduleSnapshot? {
     val dao = AppDatabase.getInstance(context).schedulerDao()
     val settings = dao.getSettings() ?: return null
-    val dayTypes = dao.getDayTypesOnce().associateBy { it.date }
+    // Issue #4: 追加通知も実効判定（カレンダーオーバーレイ）で組み立てる。
+    val dayTypes = CalendarDayOverride.applyCalendarDayOverride(
+        dayTypes = dao.getDayTypesOnce(),
+        state = CalendarDayOverrideStore.snapshot(context),
+        enableSaturdayClasses = settings.enableSaturdayClasses,
+        longBreakRanges = dao.getLongBreaksOnce().map { it.startDate..it.endDate },
+        termStart = settings.termStart,
+        termEnd = settings.termEnd,
+    ).associateBy { it.date }
     val lessons = dao.getLessonsOnce().map { it.forTimetable(settings.enableAbTimetable) }.associateBy { it.lessonKey() }
     val changed = dao.getChangedLessonsOnce().associateBy { it.date to it.slotIndex }
     val cancelled = dao.getCancelledLessonsOnce().mapTo(mutableSetOf()) { it.date to it.slotIndex }

@@ -25,13 +25,25 @@ class CustomizationModelsTest {
                 arrivalHour = 7,
                 arrivalMinute = 30 + index,
                 departureHour = 16,
-                departureMinute = index
+                departureMinute = index,
+                calendarPattern = if (index == 2) "短縮|4時間授業" else "",
+                isCalendarDefault = index == 1
             )
         }
 
         val decoded = decodeSchedulePresets(encodeSchedulePresets(presets))
 
         assertEquals(presets.take(5), decoded)
+    }
+
+    @Test
+    fun schedulePresets_oldJsonWithoutCalendarRuleDecodesWithDefaults() {
+        val decoded = decodeSchedulePresets(
+            """[{"id":"a","name":"通常時程","periodsPerDay":4}]"""
+        )
+        assertEquals(1, decoded.size)
+        assertEquals("", decoded.single().calendarPattern)
+        assertFalse(decoded.single().isCalendarDefault)
     }
 
     @Test
@@ -161,5 +173,23 @@ class CustomizationModelsTest {
             )
         )
         assertEquals("08:40の10分前 1限数学@101 09:05 全4コマ 明日:英語", text)
+    }
+
+    @Test
+    fun zeroMinutesDefaultTemplatesDoNotSayZeroMinutes() {
+        val start = renderLessonNotificationTemplate(
+            DEFAULT_LESSON_START_BODY_TEMPLATE,
+            LessonNotificationTemplateValues(subject = "数学", minutes = 0, nextSubject = "英語")
+        )
+        assertEquals("まもなく数学が始まります。\n次の授業: 英語", start)
+        val arrival = renderSchoolTripTemplate(
+            DEFAULT_ARRIVAL_BODY_TEMPLATE,
+            SchoolTripTemplateValues(minutes = 0, time = "08:40", firstPeriod = "1限",
+                firstSubject = "数学", firstStartTime = "09:05", firstLocation = "101", lessonCount = 4)
+        )
+        assertTrue(arrival.startsWith("登校時刻 08:40 になりました。"))
+        // ユーザーが書き換えたテンプレートは0分でもそのまま尊重する。
+        assertEquals("あと0分", renderLessonNotificationTemplate(
+            "あと{minutes}分", LessonNotificationTemplateValues(subject = "数学", minutes = 0)))
     }
 }
