@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
@@ -123,6 +124,7 @@ internal fun CustomizationScheduleSettingsContent(
             }
 
             val calendarContext = LocalContext.current
+            val calendarResources = LocalResources.current
             val calendarScope = rememberCoroutineScope()
             // Issue #8 だけ使う人向けに、この欄から READ_CALENDAR のみ許可できる。
             var hasCalendarPermission by remember {
@@ -159,7 +161,7 @@ internal fun CustomizationScheduleSettingsContent(
                 if (error != null) {
                     Toast.makeText(
                         calendarContext,
-                        calendarContext.getString(
+                        calendarResources.getString(
                             when (error) {
                                 "too_long" -> R.string.msg_calendar_day_override_pattern_too_long
                                 "matches_empty" -> R.string.msg_calendar_pattern_matches_empty
