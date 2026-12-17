@@ -6,6 +6,7 @@ import jp.linkserver.nittcsc.data.CalendarDayOverrideStore
 import jp.linkserver.nittcsc.data.ChangedLessonEntity
 import jp.linkserver.nittcsc.data.DayType
 import jp.linkserver.nittcsc.data.DayTypeEntity
+import jp.linkserver.nittcsc.data.EffectiveSchoolSchedule
 import jp.linkserver.nittcsc.data.ExamDayScheduleEntity
 import jp.linkserver.nittcsc.data.ExamLessonEntity
 import jp.linkserver.nittcsc.data.hasEnteredContent
@@ -46,8 +47,25 @@ data class WidgetData(
     val examDaySchedules: Map<LocalDate, ExamDayScheduleEntity>,
     val examLessons: Map<Pair<LocalDate, Int>, ExamLessonEntity>,
     val incompleteTasks: List<TaskEntity>,
-    val incompletePlans: List<PlanEntity>
-)
+    val incompletePlans: List<PlanEntity>,
+    /**
+     * 通知側と同じ実効時間割。土曜・学期外・試験・振替の判定をウィジェット独自に
+     * 持たず、ここを正とする（設定が無いときだけ null）。
+     */
+    val effectiveSchedule: EffectiveSchoolSchedule? = null
+) {
+    // 1回の描画で同じ日をコマ数分引き直さないための短命キャッシュ。
+    private val effectiveLessonsCache =
+        java.util.concurrent.ConcurrentHashMap<LocalDate, Map<Int, ResolvedLesson>>()
+
+    /** 実効時間割でその日に実際にある授業（休講は含まない）を slotIndex で引ける形で返す。 */
+    fun effectiveLessonsOn(date: LocalDate): Map<Int, ResolvedLesson> {
+        val schedule = effectiveSchedule ?: return emptyMap()
+        return effectiveLessonsCache.getOrPut(date) {
+            schedule.lessonsOn(date).associate { it.slotIndex to it.content }
+        }
+    }
+}
 
 data class NextLessonWidgetEntry(
     val date: LocalDate,
@@ -90,6 +108,11 @@ object WidgetDataHelper {
         val today = LocalDate.now()
 
         val settings = dao.getSettings()
+        val longBreakRanges = if (settings == null) {
+            emptyList()
+        } else {
+            dao.getLongBreaksOnce().map { it.startDate..it.endDate }
+        }
         // Issue #4: オーバーレイは B日（手動）判定のため forTimetable より前に重ねる。
         val overlaidDayTypes = if (settings == null) {
             dao.getDayTypesOnce()
@@ -98,17 +121,19 @@ object WidgetDataHelper {
                 dayTypes = dao.getDayTypesOnce(),
                 state = CalendarDayOverrideStore.snapshot(context),
                 enableSaturdayClasses = settings.enableSaturdayClasses,
-                longBreakRanges = dao.getLongBreaksOnce().map { it.startDate..it.endDate },
+                longBreakRanges = longBreakRanges,
                 termStart = settings.termStart,
                 termEnd = settings.termEnd,
             )
         }
-        val dayTypes = overlaidDayTypes.map { it.forTimetable(settings?.enableAbTimetable != false) }
+        val dayTypes = overlaidDayTypes.map { it.forTimetable(settings?.enableAbTimetable != false) } +
+            missingSaturdayClassDays(settings, overlaidDayTypes, longBreakRanges)
         val dayTypeEntities = dayTypes.associateBy { it.date }
         val dayTypeMap = dayTypes.associate { it.date to it.dayType }
         val cancelledLessons = dao.getCancelledLessonsOnce().map { it.date to it.slotIndex }.toSet()
         val changedLessons = dao.getChangedLessonsOnce().associateBy { it.date to it.slotIndex }
-        val lessons = dao.getLessonsOnce().map { it.forTimetable(settings?.enableAbTimetable != false) }.associateBy { it.lessonKey() }
+        val rawLessons = dao.getLessonsOnce()
+        val lessons = rawLessons.map { it.forTimetable(settings?.enableAbTimetable != false) }.associateBy { it.lessonKey() }
         val examDaySchedules = dao.getExamDaySchedulesOnce().filter { settings?.enableExamTimetable != false }.associateBy { it.date }
         val examLessons = dao.getExamLessonsOnce().filter { settings?.enableExamTimetable != false }.associateBy { it.date to it.slotIndex }
         val incompleteTasks = dao.getIncompleteTasksOnce()
@@ -125,7 +150,21 @@ object WidgetDataHelper {
             lunchAfterPeriod = settings.lunchAfterPeriod
         ) else CLASS_SLOTS
 
-        val dayType = dayTypeMap[today] ?: defaultDayType(today)
+        // 通知側（EffectiveSchoolSchedule.load）と同じ材料から実効時間割を組み、
+        // 土曜・学期外・試験・振替の判定をそちらへ一本化する。
+        val effectiveSchedule = settings?.let {
+            EffectiveSchoolSchedule(
+                settings = it,
+                dayTypes = dayTypeEntities,
+                lessons = rawLessons,
+                changed = changedLessons,
+                cancelled = cancelledLessons,
+                examSchedules = examDaySchedules,
+                exams = examLessons.values.groupBy { exam -> exam.date }
+            )
+        }
+
+        val dayType = dayTypeForDate(settings, dayTypeMap, today)
 
         return WidgetData(
             today = today,
@@ -140,13 +179,64 @@ object WidgetDataHelper {
             examDaySchedules = examDaySchedules,
             examLessons = examLessons,
             incompleteTasks = incompleteTasks,
-            incompletePlans = incompletePlans
+            incompletePlans = incompletePlans,
+            effectiveSchedule = effectiveSchedule
         )
     }
 
-    fun defaultDayType(date: LocalDate): DayType {
-        val weekend = date.dayOfWeek == DayOfWeek.SUNDAY
+    /**
+     * 保存行が無い日の既定判定。実効時間割に合わせ、土曜は土曜授業が有効なときだけ
+     * 授業日とし、日曜・祝日は休日とする。
+     */
+    fun defaultDayType(date: LocalDate, enableSaturdayClasses: Boolean = false): DayType {
+        val weekend = date.dayOfWeek == DayOfWeek.SUNDAY ||
+            (date.dayOfWeek == DayOfWeek.SATURDAY && !enableSaturdayClasses)
         return if (weekend || JapaneseHolidayCalculator.isHoliday(date)) DayType.HOLIDAY else DayType.A
+    }
+
+    /** 学期外は実効時間割どおり授業なし（休日扱い）にする。 */
+    fun isOutsideTerm(settings: SettingsEntity?, date: LocalDate): Boolean =
+        settings != null && (date < settings.termStart || date > settings.termEnd)
+
+    /** 表示用 dayType。学期外は保存行が残っていても休日、保存行が無ければ土曜設定込みの既定判定。 */
+    fun dayTypeForDate(data: WidgetData, date: LocalDate): DayType =
+        dayTypeForDate(data.settings, data.dayTypeMap, date)
+
+    private fun dayTypeForDate(
+        settings: SettingsEntity?,
+        dayTypeMap: Map<LocalDate, DayType>,
+        date: LocalDate
+    ): DayType = when {
+        isOutsideTerm(settings, date) -> DayType.HOLIDAY
+        else -> dayTypeMap[date] ?: defaultDayType(date, settings?.enableSaturdayClasses == true)
+    }
+
+    /**
+     * 実効時間割は保存行の無い土曜を設定によらず休日とみなすため、土曜授業が
+     * 有効なのに行が無い土曜（学期延長直後など）だけ授業日の行を補う。
+     * オーバーレイ有効時は期間内の行が補完済みで、信号の無い土曜は休日行に
+     * なっているため、ここで上書きされることはない。祝日・長期休暇も除く。
+     */
+    internal fun missingSaturdayClassDays(
+        settings: SettingsEntity?,
+        existing: List<DayTypeEntity>,
+        longBreakRanges: List<ClosedRange<LocalDate>>
+    ): List<DayTypeEntity> {
+        if (settings == null || !settings.enableSaturdayClasses) return emptyList()
+        val knownDates = existing.mapTo(mutableSetOf()) { it.date }
+        val filled = mutableListOf<DayTypeEntity>()
+        var date = settings.termStart
+        while (date.dayOfWeek != DayOfWeek.SATURDAY) date = date.plusDays(1)
+        while (!date.isAfter(settings.termEnd)) {
+            if (date !in knownDates &&
+                !JapaneseHolidayCalculator.isHoliday(date) &&
+                longBreakRanges.none { date in it }
+            ) {
+                filled += DayTypeEntity(date = date, dayType = DayType.A)
+            }
+            date = date.plusWeeks(1)
+        }
+        return filled
     }
 
     fun resolveLesson(
@@ -158,11 +248,17 @@ object WidgetDataHelper {
         changedLessons: Map<Pair<LocalDate, Int>, ChangedLessonEntity> = emptyMap(),
         semesterTimetablesEnabled: Boolean = false,
         secondTermStartMonth: Int = 10,
-        secondTermStartDay: Int = 1
+        secondTermStartDay: Int = 1,
+        enableSaturdayClasses: Boolean = false,
+        termStart: LocalDate? = null,
+        termEnd: LocalDate? = null
     ): ResolvedLesson? {
-        if (date.dayOfWeek == DayOfWeek.SUNDAY) return null
+        // 学期外は実効時間割どおり空。日曜も一律には弾かず、振替行があれば
+        // 実効時間割と同じく授業として扱う（行が無ければ既定判定で休日になる）。
+        if (termStart != null && termEnd != null && (date < termStart || date > termEnd)) return null
         val dayTypeEntity = dayTypeEntities[date]
-        val dayType = dayTypeEntity?.dayType ?: dayTypeMap[date] ?: defaultDayType(date)
+        val dayType = dayTypeEntity?.dayType ?: dayTypeMap[date]
+            ?: defaultDayType(date, enableSaturdayClasses)
         if (dayType == DayType.HOLIDAY) return null
 
         val lessonDayOfWeek = dayTypeEntity?.overrideLessonDayOfWeek ?: date.dayOfWeek.value
@@ -228,7 +324,16 @@ object WidgetDataHelper {
     }
 
     fun resolveLesson(data: WidgetData, date: LocalDate, slotIndex: Int): ResolvedLesson? {
-        if (isExamScheduleDate(data, date)) {
+        // 学期外は試験時間割も含め実効時間割どおり空にする。
+        if (isOutsideTerm(data.settings, date)) return null
+        if (data.effectiveSchedule != null) {
+            data.effectiveLessonsOn(date)[slotIndex]?.let { return it }
+            // 実効時間割に無いコマは原則「授業なし」。ただし休講コマだけは
+            // 打ち消し表示のために元の授業を引く（土曜・休日・学期外の判定は
+            // 下の通常経路でも同じく効くため、休日に授業が復活することはない）。
+            if (!data.cancelledLessons.contains(date to slotIndex)) return null
+            if (isExamScheduleDate(data, date)) return null
+        } else if (isExamScheduleDate(data, date)) {
             val exam = data.examLessons[date to slotIndex] ?: return null
             if (exam.subject.isBlank()) return null
             return ResolvedLesson(
@@ -246,13 +351,17 @@ object WidgetDataHelper {
             changedLessons = data.changedLessons,
             semesterTimetablesEnabled = data.settings?.enableSemesterTimetables == true,
             secondTermStartMonth = data.settings?.secondTermStartMonth ?: 10,
-            secondTermStartDay = data.settings?.secondTermStartDay ?: 1
+            secondTermStartDay = data.settings?.secondTermStartDay ?: 1,
+            enableSaturdayClasses = data.settings?.enableSaturdayClasses == true,
+            termStart = data.settings?.termStart,
+            termEnd = data.settings?.termEnd
         )
     }
 
     fun isExamScheduleDate(data: WidgetData, date: LocalDate): Boolean {
         val label = data.dayTypeEntities[date]?.holidaySpecialLabel
-        return data.settings?.enableExamTimetable != false && date in data.examDaySchedules &&
+        return !isOutsideTerm(data.settings, date) &&
+            data.settings?.enableExamTimetable != false && date in data.examDaySchedules &&
             data.examLessons.values.any { it.date == date && it.hasEnteredContent() } &&
             label?.usesExamTimetable == true
     }
@@ -383,7 +492,7 @@ object WidgetDataHelper {
     }
 
     fun dayLabel(dayOfWeek: Int): String = when (dayOfWeek) {
-        1 -> "月"; 2 -> "火"; 3 -> "水"; 4 -> "木"; 5 -> "金"; else -> ""
+        1 -> "月"; 2 -> "火"; 3 -> "水"; 4 -> "木"; 5 -> "金"; 6 -> "土"; 7 -> "日"; else -> ""
     }
 
     fun dayTypeLabel(dayType: DayType): String = when (dayType) {

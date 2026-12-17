@@ -217,7 +217,7 @@ fun ExamTimetablePeriodListScreen(
                                     }
                                 )
                             }
-                            Icon(Icons.Default.ChevronRight, contentDescription = null)
+                            Icon(Icons.Filled.ChevronRight, contentDescription = null)
                         }
                     }
                 }
@@ -487,7 +487,7 @@ fun ExamTimetableEditorScreen(
                             }
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Edit,
+                                imageVector = Icons.Filled.Edit,
                                 contentDescription = stringResource(R.string.dialog_edit_exam_name_title)
                             )
                         }
@@ -724,7 +724,7 @@ private fun ExamSlotEditorCard(
                     if (filteredSubjectSuggestions.isNotEmpty()) {
                         IconButton(onClick = { showSubjectSuggestions = true }) {
                             Icon(
-                                imageVector = Icons.Default.Search,
+                                imageVector = Icons.Filled.Search,
                                 contentDescription = stringResource(R.string.label_exam_subject),
                                 tint = MaterialTheme.colorScheme.primary
                             )

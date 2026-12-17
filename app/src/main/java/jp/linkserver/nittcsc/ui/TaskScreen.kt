@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -69,6 +71,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -293,20 +297,34 @@ fun TaskScreen(
                 }
             }
 
-            // Empty State
+            // Empty State: 次の一手（追加）へ直接進めるCTAを添える
             if (tasks.isEmpty() && completedTasks.isEmpty()) {
                 item {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(32.dp),
-                        contentAlignment = Alignment.Center
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(40.dp)
+                        )
                         Text(
                             text = stringResource(if (isPlan) R.string.msg_plan_no_plans else R.string.msg_task_no_tasks),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (showCreateAction) {
+                            Button(onClick = { onOpenTaskEditor(null) }) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(stringResource(if (isPlan) R.string.cd_add_plan else R.string.cd_add_task))
+                            }
+                        }
                     }
                 }
             }
@@ -784,33 +802,49 @@ private fun TaskCard(
                         }
                         Unit
                     }
+                    // 見た目の円は28dpのまま、タッチ判定だけ推奨48dpへ広げる
+                    val toggleLabel = stringResource(
+                        if (showMarkIncomplete) R.string.btn_mark_incomplete else R.string.btn_mark_complete
+                    )
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
-                            .clickable(enabled = !pendingComplete, onClick = toggleComplete),
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .toggleable(
+                                value = isCompleted || pendingComplete,
+                                enabled = !pendingComplete,
+                                role = Role.Checkbox,
+                                onValueChange = { toggleComplete() }
+                            )
+                            .semantics { contentDescription = toggleLabel },
                         contentAlignment = Alignment.Center
                     ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val stroke = 2.5.dp.toPx()
-                            if (isCompleted || pendingComplete) {
-                                drawCircle(color = completionFillColor)
-                            } else {
-                                drawCircle(
-                                    color = completionStrokeColor,
-                                    style = Stroke(
-                                        width = stroke,
-                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 4f), 0f)
+                        Box(
+                            modifier = Modifier.size(28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val stroke = 2.5.dp.toPx()
+                                if (isCompleted || pendingComplete) {
+                                    drawCircle(color = completionFillColor)
+                                } else {
+                                    drawCircle(
+                                        color = completionStrokeColor,
+                                        style = Stroke(
+                                            width = stroke,
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 4f), 0f)
+                                        )
                                     )
+                                }
+                            }
+                            if (isCompleted || pendingComplete) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
-                        }
-                        if (isCompleted || pendingComplete) {
-                            Icon(
-                                imageVector = Icons.Filled.Check,
-                                contentDescription = if (showMarkIncomplete) stringResource(R.string.btn_mark_incomplete) else stringResource(R.string.btn_mark_complete),
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
                         }
                     }
                 }

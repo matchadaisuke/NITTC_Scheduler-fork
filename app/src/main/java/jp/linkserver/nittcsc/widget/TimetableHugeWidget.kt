@@ -59,7 +59,9 @@ class TimetableHugeWidgetReceiver : DirectWidgetReceiver() {
 @Composable
 private fun Content(data: WidgetData) {
     val startOfWeek = data.today.with(DayOfWeek.MONDAY)
-    val weekDates = (0..4).map { startOfWeek.plusDays(it.toLong()) }
+    // 土曜授業が有効なときは土曜列も出す（実効時間割の土曜判定と合わせる）。
+    val dayCount = if (data.settings?.enableSaturdayClasses == true) 6 else 5
+    val weekDates = (0 until dayCount).map { startOfWeek.plusDays(it.toLong()) }
     val displaySlots = weekDates
         .map { date -> WidgetDataHelper.classSlotsForDate(data, date) }
         .maxByOrNull { it.size }
@@ -84,7 +86,7 @@ private fun Content(data: WidgetData) {
                 }
                 val isToday = date == data.today
                 val dayTypeEntity = data.dayTypeEntities[date]
-                val dayType = dayTypeEntity?.dayType ?: data.dayTypeMap[date] ?: WidgetDataHelper.defaultDayType(date)
+                val dayType = WidgetDataHelper.dayTypeForDate(data, date)
                 val dow = date.dayOfWeek.value
 
                 Column(

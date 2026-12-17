@@ -62,7 +62,6 @@
 
     <!-- UI Text -->
     <string name="label_json_correction_model">JSON校正用モデル</string>
-    <string name="label_same_as_main_model">メインモデルと同じ</string>
 
     <!-- Model Categories -->
     <string name="model_family_smolvlm2">SmolVLM2</string>
@@ -95,14 +94,12 @@
 
     <!-- Download Speed Format -->
     <string name="format_speed_mbps">%.2f Mbps</string>
-    <string name="format_progress_percent">%d%%</string>
 
     <!-- Button Labels -->
     <string name="btn_save">保存</string>
     <string name="btn_save_and_back">保存して戻る</string>
     <string name="btn_cancel">キャンセル</string>
     <string name="btn_discard_changes">破棄して戻る</string>
-    <string name="btn_continue_editing">編集を続ける</string>
     <string name="btn_close">閉じる</string>
     <string name="btn_use_expressive_design">このデザインを使用</string>
     <string name="label_none">なし</string>
@@ -117,29 +114,17 @@
     <string name="btn_apply_to_period">この期間で反映</string>
     <string name="btn_prepare_next_academic_year">次年度の準備を開始</string>
     <string name="btn_start_preparation">準備を開始</string>
-    <string name="btn_export_this_week">今週のみ追加</string>
-    <string name="btn_export_custom">期間を指定して追加</string>
-    <string name="btn_clear_override">日程振替を解除</string>
     <string name="btn_back">戻る</string>
     <string name="btn_next">次へ</string>
-    <string name="label_export_range_start">開始日を選択</string>
-    <string name="label_export_range_end">終了日を選択</string>
     <string name="btn_paste">貼り付け</string>
 
     <!-- Screen Titles -->
-    <string name="title_settings">設定</string>
     <string name="title_ai_import">AI インポート (BETA)</string>
     <string name="title_ai_center">インポートする</string>
     <string name="title_add_break">長期休みを追加</string>
-    <string name="title_nittc_scheduler">NITTC Scheduler</string>
 
     <!-- Form Labels -->
     <string name="label_subject_name">授業名</string>
-    <string name="label_teacher_name">担当教員</string>
-    <string name="label_day_a_subject">A日の授業名</string>
-    <string name="label_day_a_teacher">A日の担当教員</string>
-    <string name="label_day_b_subject">B日の授業名</string>
-    <string name="label_day_b_teacher">B日の担当教員</string>
     <string name="label_model_to_use">使用するモデル</string>
     <string name="label_hf_token">Hugging Face Access Token (Read)</string>
     <string name="label_break_name">名称（夏休みなど）</string>
@@ -152,25 +137,17 @@
     <string name="msg_preparing">準備中...</string>
     <string name="msg_show_detail">解析詳細を確認</string>
     <string name="msg_error_prefix">エラー: </string>
-    <string name="msg_model_size_hint">目安容量: </string>
-    <string name="msg_file_count_hint">ファイル数: </string>
     <string name="msg_old_models_title">旧バージョン / 未知のモデル</string>
     <string name="msg_old_models_desc">以下のファイルは現在のアプリではサポートされていないか古い可能性があります。ストレージ節約のため削除を推奨します。</string>
-    <string name="msg_download_skip">同名・同時間の既存イベントはスキップします。</string>
 
     <!-- Lesson/Schedule Labels -->
     <string name="label_day_a">A日</string>
     <string name="label_day_b">B日</string>
     <string name="label_weekly">毎週</string>
-    <string name="label_biweekly">隔週(A/B)</string>
     <string name="label_long_holidays">長期休み</string>
     <string name="label_not_registered">未登録</string>
-    <string name="label_lesson_style">タップで切替: A → B → 休日</string>
-    <string name="label_select_base_date">基準日を選ぶ</string>
-    <string name="label_this_week">今週1週間</string>
     <string name="label_no_class">授業なし / 休日</string>
     <string name="label_no_class_short">授業なし</string>
-    <string name="label_in_charge">担当: </string>
     <string name="label_period">期間</string>
     <string name="label_period_settings">期間設定</string>
     <string name="dialog_prepare_next_academic_year_title">%d年度前期を準備しますか？</string>
@@ -187,13 +164,11 @@
     <string name="label_academic_year">%d年度</string>
     <string name="label_next_academic_year_first_term">%d年度 前期</string>
     <string name="label_next_academic_year_preparing">次年度・準備中</string>
-    <string name="label_calendar_export">端末カレンダーへ出力</string>
     <string name="label_loading">読み込み中...</string>
     <string name="dialog_unsaved_task_changes_title">未保存の変更があります</string>
     <string name="dialog_unsaved_task_changes_message">保存していない変更があります。どうしますか？</string>
     <string name="label_override_weekday">振替先の曜日</string>
     <string name="label_override_day_type">振替先のA/B</string>
-    <string name="label_override_preview">振替後:</string>
     <string name="label_holiday_special_label">特別ラベル</string>
     <string name="label_holiday_special_label_none">なし</string>
     <string name="label_holiday_mode_schedule">日程振替</string>
@@ -233,10 +208,6 @@
     <string name="holiday_label_exam_return">試験返却</string>
     <string name="holiday_label_exam_return_short">返却</string>
 
-    <!-- Download Related -->
-    <string name="msg_downloading">ダウンロード中</string>
-    <string name="msg_download_percent">%d%%</string>
-
     <!-- Dropdown Menu Items -->
     <string name="menu_same_as_main">メインモデルと同じ</string>
     <string name="menu_no_json_correction">JSON校正を行わない</string>
@@ -245,12 +216,8 @@
     <string name="desc_expand">広げる</string>
     <string name="desc_close">閉じる</string>
     <string name="desc_switch_models">モデルを切り替え</string>
-    <string name="desc_switch_daytype">タップで日種を切り替え</string>
 
     <!-- Navigation/Tab Labels -->
-    <string name="tab_schedule">時間割</string>
-    <string name="tab_calendar">カレンダー</string>
-    <string name="tab_import">インポート</string>
     <string name="tab_tasks">課題</string>
     <string name="tab_plans">予定</string>
 
@@ -270,33 +237,24 @@
     <string name="label_task_title">課題内容</string>
     <string name="label_plan_title">予定内容</string>
     <string name="label_task_description">説明（オプション）</string>
-    <string name="label_task_due_date">期限</string>
     <string name="label_task_priority">優先度</string>
     <string name="section_task_reminder">着手リマインド</string>
     <string name="label_task_reminder_enable">着手する時刻を通知</string>
     <string name="desc_task_reminder_summary">手を付け始めたい時刻に、アプリから通知します。</string>
     <string name="label_task_reminder_toggle">リマインドを有効にする</string>
-    <string name="desc_task_reminder_toggle">デフォルトは登録日の20:00です。20:00を過ぎている場合は翌日の20:00になります。</string>
     <string name="label_task_reminder_date">リマインド日</string>
     <string name="label_task_reminder_time">リマインド時刻</string>
     <string name="label_task_use_teacher_matching">教員マッチングを使用</string>
-    <string name="label_task_link_lesson">レッスンにリンク</string>
     <string name="label_task_due_autofill_hint">教科名に応じて、次回授業日を期限に自動設定します</string>
     <string name="label_task_due_autofill_searching">次回授業日を検索中…</string>
-    <string name="btn_show_subject_suggestions">候補</string>
     <string name="label_task_teacher_candidates">担当教員候補</string>
     <string name="label_task_priority_high">高</string>
     <string name="label_task_priority_normal">通常</string>
     <string name="label_task_priority_low">低</string>
-    <string name="label_completed_tasks">完了済み課題</string>
     <string name="label_incomplete_tasks">未完了課題</string>
     <string name="label_incomplete_plans">未完了予定</string>
-    <string name="msg_task_no_lessons">確認できるレッスンがありません</string>
     <string name="msg_task_saved">課題を保存しました</string>
     <string name="msg_plan_saved">予定を保存しました</string>
-    <string name="msg_task_deleted">課題を削除しました</string>
-    <string name="msg_task_completed">課題を完了しました</string>
-    <string name="msg_task_incomplete">課題を未完了に戻しました</string>
     <string name="msg_task_no_tasks">課題がありません</string>
     <string name="msg_plan_no_plans">予定がありません</string>
     <string name="task_reminder_channel_name">課題リマインド</string>
@@ -314,6 +272,7 @@
     <string name="lesson_start_notification_channel_name">授業前通知</string>
     <string name="lesson_start_notification_channel_desc">授業開始前に通知します</string>
     <string name="lesson_start_notification_title">授業が始まります</string>
+    <string name="lesson_end_notification_title">授業が終わります</string>
     <string name="lesson_start_notification_body">次は「%2$s」です。</string>
     <string name="lesson_start_notification_body_seconds">次は「%2$s」です。</string>
     <string name="lesson_start_notification_body_now">次は「%1$s」です。</string>
@@ -322,7 +281,6 @@
     <string name="lesson_start_notification_location_summary">場所: %1$s</string>
     <string name="btn_mark_complete">完了</string>
     <string name="btn_mark_incomplete">未完了に</string>
-    <string name="btn_edit_task">編集</string>
     <string name="section_task_overdue_count">期限超過 (%d)</string>
     <string name="section_task_today_count">今日が期限 (%d)</string>
     <string name="section_task_upcoming_count">今後の期限 (%d)</string>
@@ -395,7 +353,6 @@
     <string name="desc_search_timetable">授業名、教員名、場所、曜日、時限などを入力すると、今後の授業を検索できます。</string>
     <string name="msg_search_timetable_no_results">該当する授業が見つかりませんでした。</string>
     <string name="label_search_timetable_results">%1$d件見つかりました</string>
-    <string name="label_search_timetable_results_more">直近%1$d件を表示しています</string>
     <string name="label_search_timetable_date_chip">%1$s (%2$s)</string>
     <string name="label_search_timetable_time">%1$s %2$s-%3$s</string>
     <string name="search_display_calendar">カレンダー</string>
@@ -410,9 +367,6 @@
     <string name="label_search_slot_time">%1$s-%2$s</string>
     <string name="label_search_match">一致</string>
     <string name="cd_open_task_search">タスク検索を開く</string>
-    <string name="cd_open_task_plan_actions_menu">課題・予定の追加操作</string>
-    <string name="menu_task_plan_calendar">タスク検索</string>
-    <string name="menu_sync_tasks_to_device_calendar">端末カレンダーへ同期</string>
     <string name="title_task_plan_calendar">タスク検索</string>
     <string name="label_task_plan_calendar_query">タスクを検索</string>
     <string name="hint_task_plan_calendar_query">例: レポート、英語、山田</string>
@@ -425,7 +379,7 @@
     <string name="section_task_plan_completed_count">完了済み (%d)</string>
 
     <!-- Content Descriptions (missing from existing) -->
-    <string name="cd_ai_import">AI自動インポート</string>0
+    <string name="cd_ai_import">AI自動インポート</string>
     <string name="cd_back">戻る</string>
 
     <!-- Timetable Input Placeholders/Labels -->
@@ -511,10 +465,7 @@
 
     <!-- Settings: Timetable Settings Section -->
     <string name="settings_category_timetable">時間割</string>
-    <string name="settings_category_timetable_summary">授業時間、土曜授業、時程プリセット</string>
-    <string name="settings_category_notifications_summary">授業・課題・予定の通知</string>
     <string name="settings_category_calendar_automation">カレンダー自動化</string>
-    <string name="settings_category_calendar_automation_summary">登校日・休日の判定、時程の自動切替</string>
     <string name="settings_category_sync_summary">MEGA同期、端末間同期</string>
     <string name="settings_category_display">表示</string>
     <string name="settings_category_display_summary">テーマ、デザイン、表示項目</string>
@@ -570,16 +521,12 @@
     <string name="label_lunch_after">昼休みの位置</string>
     <string name="unit_after_period">コマ目の後</string>
     <string name="label_first_period_start">最初の授業開始時刻</string>
-    <string name="label_school_start_time">始業時間（空欄で自動）</string>
-    <string name="label_school_end_time">終業時間（空欄で自動）</string>
-    <string name="label_lunch_position_slider">昼休みの位置</string>
     <string name="label_timetable_blocks">授業時間プレビュー</string>
     <string name="label_hour">時</string>
     <string name="label_minute">分</string>
     <string name="label_arrival_time">登校時刻（空欄で自動）</string>
     <string name="label_departure_time">下校時刻（空欄で自動）</string>
     <string name="placeholder_time">--</string>
-    <string name="btn_save_timetable_settings">時間割設定を保存</string>
     <string name="section_navigation_settings">上級者向け機能</string>
     <string name="label_show_sync_button">他のデバイスと同期ボタンを表示</string>
     <string name="desc_show_sync_button">上部バーとその他の操作メニューに同期ボタンを表示します。</string>
@@ -603,10 +550,8 @@
     <string name="desc_keep_latest_notification_only">課題・予定・授業・登校前/下校前の通知は最新の1件だけを表示し、古い通知は上書きします。Live Updatesやダウンロード等の通知は対象外です。</string>
     <string name="label_lesson_start_notification">授業通知をオン</string>
     <string name="desc_lesson_start_notification">授業の開始前・終了前通知をまとめて有効にします</string>
-    <string name="label_lesson_notification_children">通知ごとの設定</string>
     <string name="label_lesson_notification_start_child">開始前 %1$d</string>
     <string name="label_lesson_notification_end_child">終了前 %1$d</string>
-    <string name="lesson_notification_template_variable_help">各入力欄の「変数を挿入」から、カーソル位置へ授業情報を追加できます。</string>
     <string name="lesson_notification_insert_variable">変数を挿入</string>
     <string name="lesson_notification_variable_subject">授業名</string>
     <string name="lesson_notification_variable_teacher">担当教員</string>
@@ -637,7 +582,6 @@
     <string name="label_lesson_start_live_update_display_details">表示の詳細設定</string>
     <string name="desc_lesson_start_live_update_display_details">プログレスバーとカプセル表示を調整します</string>
     <string name="label_lesson_start_notification_minutes">通知するタイミング</string>
-    <string name="unit_minutes_before">分前</string>
     <string name="label_lesson_start_notification_exclusions">例外授業</string>
     <string name="desc_lesson_start_notification_exclusions">ここに追加した授業は、授業前通知の対象から外します</string>
     <string name="label_lesson_start_notification_match_teacher">担当教員も含めて判定</string>
@@ -645,7 +589,6 @@
     <string name="btn_add_lesson_start_notification_exclusion">例外授業を追加</string>
     <string name="msg_no_lesson_start_notification_exclusions">例外授業はまだありません</string>
     <string name="label_lesson_start_notification_exclusion_teacher">担当が%1$sのときだけ除外</string>
-    <string name="label_lesson_start_notification_exclusion_subject_only">教科名だけで除外</string>
     <string name="lesson_start_live_update_title">次の授業: %1$s</string>
     <string name="m3e_lesson_ongoing">授業中</string>
     <string name="m3e_lesson_next">次の授業</string>
@@ -658,8 +601,6 @@
     <string name="m3e_duration_minutes">%1$d分</string>
     <string name="m3e_duration_hours">%1$d時間</string>
     <string name="m3e_duration_hours_minutes">%1$d時間%2$d分</string>
-    <string name="m3e_duration_days">%1$d日</string>
-    <string name="m3e_duration_days_hours">%1$d日%2$d時間</string>
     <string name="lesson_start_live_update_body">次は「%1$s」です。</string>
     <string name="label_lesson_start_live_update_early_minutes">授業開始時間を早める</string>
     <string name="desc_lesson_start_live_update_early_minutes">カウントダウン終了時刻を何分か早めます</string>
@@ -707,8 +648,6 @@
     <string name="btn_check_delete_count">削除したいわよ</string>
     <string name="dialog_clear_app_calendar_events_confirm_title">削除前の確認</string>
     <string name="dialog_clear_app_calendar_events_confirm_message">%1$d件のカレンダー予定が削除される見込みです。本当に削除しますか？</string>
-    <string name="dialog_clear_app_calendar_events_confirm_categories">対象: %1$s</string>
-    <string name="msg_app_calendar_events_deleted">%1$d件のカレンダー予定を削除しました。</string>
     <string name="msg_calendar_delete_permission_denied">カレンダー権限がないため削除できませんでした。</string>
     <string name="calendar_delete_counting">削除対象を確認中…</string>
     <string name="calendar_delete_running">削除中…</string>
@@ -807,10 +746,8 @@
 
     <!-- Add Task Dialog -->
     <string name="desc_teacher_matching">有効な場合: 学科と教師の組み合わせで検索\n無効な場合: 学科のみで検索</string>
-    <string name="msg_no_calendar_permission">カレンダー権限がないため出力できませんでした。</string>
     <string name="msg_task_calendar_auto_disabled">カレンダー権限がないため、自動追加はオフのままです。</string>
     <string name="msg_task_calendar_sync_skipped">カレンダー権限がないため、課題・予定の自動同期は行われませんでした。</string>
-    <string name="cd_sync_tasks_to_calendar">カレンダーに同期</string>
     <string name="cd_open_local_sync">ローカル同期を開く</string>
     <string name="dialog_sync_tasks_to_calendar_title">カレンダーに同期</string>
     <string name="dialog_sync_tasks_to_calendar_message">現在の課題または予定を端末カレンダーに手動で同期します。続行しますか？</string>
@@ -828,7 +765,6 @@
     <string name="dialog_natural_language_task_add_description">選択したローカルAIモデルで文章を解析します。\n例: 英Iレポート、明後日17時まで\n解析後に課題編集画面を開くので、内容を確認してから保存してください。</string>
     <string name="label_natural_language_task_input">課題の内容</string>
     <string name="hint_natural_language_task_input">山田の授業のレポート、来週金曜17時まで</string>
-    <string name="btn_create_task_draft">下書きを作成</string>
     <string name="btn_analyze_and_create_task_draft">AIで解析</string>
     <string name="label_natural_language_ai_model">使用するモデル</string>
     <string name="msg_natural_language_no_model">モデルがありません</string>
@@ -862,7 +798,6 @@
     <string name="label_exam_name">テスト名</string>
     <string name="dialog_edit_exam_name_title">テスト名を編集</string>
     <string name="label_exam_subject">科目名</string>
-    <string name="desc_exam_subject_blank">空欄の場合は「試験なし」として表示されます。</string>
     <string name="label_exam_teacher">出題教員</string>
     <string name="label_exam_location">場所</string>
     <string name="label_exam_memo">メモ（持ち込み可能物品など）</string>
@@ -879,14 +814,11 @@
     <string name="about_screen_title">このアプリについて</string>
     <string name="about_section_title">このアプリについて</string>
     <string name="about_section_help">アプリ情報とサポート情報を表示します</string>
-    <string name="about_section_open">表示する</string>
-    <string name="about_version_section_title">バージョン情報</string>
     <string name="about_version_label" translatable="false">%1$s  v%2$s (%3$d)</string>
     <string name="about_simple_version_title">バージョン</string>
     <string name="about_simple_version_value" translatable="false">v%1$s</string>
     <string name="about_overview_channel_title">チャネル</string>
     <string name="about_overview_build_title">ビルド</string>
-    <string name="about_dev_channel_title">開発チャネル</string>
     <string name="about_dev_channel_dialog_title">開発チャネル: %1$s</string>
     <string name="about_dev_channel_value_intdev">内部検証版</string>
     <string name="about_dev_channel_value_beta">ベータ版</string>
@@ -900,7 +832,6 @@
     <string name="about_dev_channel_desc_unknown">このチャネルの説明は未登録です。</string>
     <string name="about_version_details_title">バージョン詳細</string>
     <string name="about_version_details_message">バージョン: %1$s\n内部バージョン番号: %2$d\nビルド番号: %3$s</string>
-    <string name="about_support_title">サポート情報</string>
     <string name="about_information_title">関連情報</string>
     <string name="about_support_github_title">GitHub</string>
     <string name="about_support_x_title">X</string>
@@ -917,29 +848,15 @@
     <string name="about_update_checking">GitHub Releases を確認しています…</string>
     <string name="about_update_latest">最新バージョンを使用しています。</string>
     <string name="about_update_available">新しいバージョンがあります: %1$s</string>
-    <string name="about_update_check_failed">アップデートを確認できませんでした: %1$s</string>
 
-    <string name="update_screen_title">アップデートがあります</string>
     <string name="cd_available_app_update">アップデートがあります。更新の確認を開く</string>
-    <string name="update_prompt_body">新しいバージョン %1$s が利用できます。アップデートしますか？</string>
     <string name="update_prompt_confirm">更新内容を確認</string>
     <string name="update_prompt_ignore">このバージョンは無視</string>
     <string name="update_release_notes_title">リリースノート</string>
     <string name="update_release_notes_empty">このバージョンのリリースノートはありません。</string>
     <string name="update_intermediate_release_notes_title">途中のリリースノート</string>
-    <string name="update_intermediate_release_notes_count">飛ばしたバージョンが%1$d 件あります</string>
-    <string name="update_download_install_button">ダウンロード / インストール</string>
-    <string name="update_cancel_download_button">ダウンロードをキャンセル</string>
-    <string name="update_asset_name">アセット: %1$s</string>
     <string name="update_downloading">APK をダウンロードしています…</string>
-    <string name="update_downloading_progress">APK をダウンロードしています… %1$d%% (%2$s MB / %3$s MB)</string>
-    <string name="update_downloading_progress_unknown_total">APK をダウンロードしています… %1$s MB</string>
-    <string name="update_download_cancelled">ダウンロードをキャンセルしました。</string>
-    <string name="update_opening_installer">パッケージインストーラーを起動しています…</string>
-    <string name="update_install_permission_required">不明なアプリのインストールを許可してから、この画面に戻ってもう一度ボタンを押してください。</string>
     <string name="update_download_failed">ダウンロードに失敗しました: %1$s</string>
-    <string name="update_banner_title">アップデートがあります</string>
-    <string name="update_banner_body">%1$s が利用できます。タップして更新を確認します。</string>
     <string name="update_banner_dismiss">更新通知を閉じる</string>
 
     <!-- OSS ライセンス（About 画面） -->
@@ -953,7 +870,6 @@
     <string name="oss_button_show_text">本文を表示</string>
     <string name="oss_load_failed">ライセンス情報を読み込めませんでした。</string>
     <string name="oss_unknown_license">ライセンス不明</string>
-    <string name="oss_unknown_url">URLなし</string>
     <string name="license_apache_body" translatable="false">Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/\n\nTERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n[Full Apache 2.0 License text: https://www.apache.org/licenses/LICENSE-2.0]</string>
 
     <!-- Widget descriptions -->
@@ -999,8 +915,6 @@
     <string name="sync_btn_apply_with_choices">この内容で同期</string>
     <string name="sync_dialog_auto_conflict_title">新しいデータを優先して同期</string>
     <string name="sync_dialog_auto_conflict_message">次の内容でデータを書き換えます。キャンセルしない場合は10秒後に自動で承認します。</string>
-    <string name="sync_auto_conflict_replace">%1$s のデータを %2$s の新しいデータで置き換えます</string>
-    <string name="sync_auto_conflict_timestamps">%1$s → %2$s</string>
     <string name="sync_btn_auto_conflict_approve">承認する（%1$d秒）</string>
     <string name="sync_label_newer">新しい</string>
     <string name="sync_label_password">パスワード</string>
@@ -1033,7 +947,6 @@
     <string name="nearby_syncing_description">データを交換しています。しばらくお待ちください。</string>
     <string name="nearby_done_title">同期完了</string>
     <string name="nearby_done_description">データの同期が完了しました。</string>
-    <string name="nearby_btn_sync_again">もう一度同期する</string>
     <string name="nearby_btn_done">完了</string>
     <string name="nearby_error_title">エラー</string>
     <string name="nearby_btn_retry">再試行</string>
@@ -1065,7 +978,6 @@
     <string name="sync_wifi_found_devices">デバイスが見つかりました</string>
     <string name="sync_wifi_no_devices_found">デバイスが見つかりませんでした</string>
     <string name="sync_wifi_no_devices_hint">相手側でも同じアプリを起動し、Wi-Fiに接続されていることを確認してください。</string>
-    <string name="sync_wifi_btn_sync_now_no_password">今すぐ同期（パスワード不要）</string>
     <string name="sync_wifi_btn_sync_now">今すぐ同期</string>
     <string name="sync_wifi_btn_register_trusted">自分のデバイスとして登録</string>
     <string name="sync_wifi_last_sync">前回同期: %1$s</string>
@@ -1105,7 +1017,6 @@
     <string name="reminder_debug_environment_task_channel">課題通知チャンネル</string>
     <string name="reminder_debug_environment_exact_alarm">正確なアラーム</string>
     <string name="settings_value_unset">未設定</string>
-    <string name="settings_optional_time_hint">未入力でもそのまま使えます</string>
     <string name="ai_runtime_title">AIエンジン</string>
     <string name="ai_runtime_checking">AIエンジンを確認しています。</string>
     <string name="ai_runtime_description">AI機能には、端末に対応したAIエンジンの追加ダウンロードが必要です（展開後 約6MB）。モデルは別途ダウンロードしてください。取得後はオフラインで利用できます。</string>
@@ -1136,7 +1047,6 @@
     <string name="qr_notes">授業メモ</string>
     <string name="qr_plans">予定</string>
     <string name="qr_tasks">課題</string>
-    <string name="qr_days_scope">選択年度・期間のA/B日・休日・日程振替と、期間に重なる長期休み</string>
     <string name="qr_days_year">年度全体</string>
     <string name="qr_days_first">前期</string>
     <string name="qr_days_second">後期</string>
@@ -1200,7 +1110,6 @@
     <string name="qr_import_source_label">%1$s・</string>
     <string name="qr_import_add">追加する</string>
     <string name="qr_import_replace">置き換える</string>
-    <string name="qr_import_both_terms">前期・後期の時間割</string>
     <string name="qr_import_details">取り込みの詳細</string>
     <string name="qr_import_notes_review">異なるメモを確認</string>
     <string name="qr_import_all_years">全年度</string>
@@ -1240,14 +1149,12 @@
     <string name="qr_error_invalid">有効な共有QRを読み取れませんでした。QRやファイルを確認してください。</string>
     <string name="qr_error_image">共有画像を作成できませんでした。もう一度お試しください。</string>
 
-
     <!-- Goldy APK transfers; independent from AI runtime/model downloads. -->
     <string name="goldy_transfer_allow_install">設定でインストールを許可する</string>
     <string name="goldy_transfer_channel">アプリの更新</string>
     <string name="goldy_transfer_download">更新をダウンロード</string>
     <string name="goldy_transfer_foreground_install">アプリに戻ってインストールしてください</string>
     <string name="goldy_transfer_install">インストール</string>
-    <string name="goldy_transfer_open">更新画面を開く</string>
     <string name="goldy_transfer_paused">ダウンロードが中断されました</string>
     <string name="goldy_transfer_permission_guidance">設定でこのアプリからのインストールを許可し、戻ってください</string>
     <string name="goldy_transfer_permission_ready">インストールの許可が必要です</string>

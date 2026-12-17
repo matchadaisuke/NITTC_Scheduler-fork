@@ -5,7 +5,7 @@ import jp.linkserver.goldy.*
 
 /** APK distribution only. AI runtime/model feeds and workers are independent. */
 internal object ApkUpdateProfile {
-    val repository = GitHubRepository("Link2011-Act2", "NITTC_Scheduler")
+    val repository = GitHubRepository("matchadaisuke", "NITTC_Scheduler-fork")
     val policy = UpdatePolicies.nittcScheduler()
     val selection = ApkSelectionPolicies.NittcScheduler
     const val ACTION_VIEW_TRANSFER = "jp.linkserver.nittcsc.VIEW_APK_UPDATE"

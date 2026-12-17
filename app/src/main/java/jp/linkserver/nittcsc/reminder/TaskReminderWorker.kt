@@ -27,6 +27,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Duration
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
@@ -85,7 +86,27 @@ class TaskReminderWorker(
                 )
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                // ロック画面では課題名を出さず、汎用文だけ見せる。
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(
+                    NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+                        .setSmallIcon(R.drawable.ic_notification_assignment)
+                        .setContentTitle(
+                            applicationContext.getString(R.string.task_reminder_notification_title)
+                        )
+                        .build()
+                )
+                // 期限＋猶予で自動消去し、陳腐化した通知を残さない。
+                .setTimeoutAfter(
+                    ReminderSchedulingPolicy.timeoutAfterMillis(
+                        LocalDateTime.now(),
+                        LocalDateTime.of(
+                            task.dueDate,
+                            LocalTime.of(task.dueHour, task.dueMinute)
+                        ).plusMinutes(ReminderSchedulingPolicy.EXPIRY_GRACE_MINUTES),
+                        ReminderSchedulingPolicy.TASK_LATE_DELIVERY_GRACE_MILLIS
+                    )
+                )
                 .setAutoCancel(true)
                 .setContentIntent(openAppPendingIntent)
                 .build()
@@ -133,7 +154,7 @@ class TaskReminderWorker(
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = applicationContext.getString(R.string.task_reminder_channel_desc)
-            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
             enableVibration(true)
         }
         manager.createNotificationChannel(channel)

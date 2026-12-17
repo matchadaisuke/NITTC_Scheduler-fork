@@ -19,7 +19,6 @@ import androidx.work.WorkerParameters
 import jp.linkserver.nittcsc.MainActivity
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.sync.CloudFileSyncManager
-import jp.linkserver.nittcsc.sync.PreNotificationSyncScheduler
 import jp.linkserver.nittcsc.data.AppDatabase
 import jp.linkserver.nittcsc.data.CalendarDayOverrideStore
 import jp.linkserver.nittcsc.data.ChangedLessonEntity
@@ -62,6 +61,14 @@ import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
 internal enum class AdditionalNotificationMoment { START, END }
+
+/** ロック画面（publicVersion）用の汎用タイトル。終了前通知を開始文言にしない。 */
+internal fun additionalLessonPublicTitleRes(moment: AdditionalNotificationMoment): Int =
+    if (moment == AdditionalNotificationMoment.START) {
+        R.string.lesson_start_notification_title
+    } else {
+        R.string.lesson_end_notification_title
+    }
 
 internal data class NextLessonSnapshot(
     val subject: String,
@@ -193,7 +200,7 @@ class AdditionalLessonNotificationWorker(
                             if (!ReminderSchedulingPolicy.shouldScheduleAfterRebuild(now, notificationAt)) {
                                 return@forEach
                             }
-                            val exact = scheduleExactAlarm(
+                            val exact = scheduleAlarm(
                                 appContext,
                                 date,
                                 entry.slot.index,
@@ -290,7 +297,7 @@ class AdditionalLessonNotificationWorker(
                 .putString(KEY_TRIGGER, triggerKey)
                 .build()
 
-        private fun scheduleExactAlarm(
+        private fun scheduleAlarm(
             context: Context,
             date: LocalDate,
             slotIndex: Int,
@@ -298,24 +305,22 @@ class AdditionalLessonNotificationWorker(
             ordinal: Int,
             notificationAt: LocalDateTime
         ): Boolean {
-            val alarmManager = context.getSystemService(AlarmManager::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) return false
-            val triggerAtMillis = notificationAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            if (triggerAtMillis <= System.currentTimeMillis()) return false
-            return runCatching {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    alarmPendingIntent(context, date, slotIndex, triggerKey, ordinal)
-                )
+            // 共通経路に寄せる。正確アラーム不可時も不正確アラーム
+            // （setAndAllowWhileIdle）へ落とし、WorkManagerだけに頼らない。
+            // 通知5分前の同期確認も共通経路側で行われる。
+            val scheduled = ExactReminderAlarmScheduler.schedule(
+                context,
+                notificationAt,
+                alarmPendingIntent(context, date, slotIndex, triggerKey, ordinal),
+                debugLabel = "additional_lesson_${date}_${slotIndex}_$triggerKey"
+            )
+            if (scheduled) {
                 val preferences = context.getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE)
                 val keys = preferences.getStringSet(ALARM_KEYS, emptySet()).orEmpty().toMutableSet()
                 keys += "$date|$slotIndex|$triggerKey|$ordinal"
                 preferences.edit().putStringSet(ALARM_KEYS, keys).apply()
-                // 通知の5分前に同期を確認する（通知時刻そのものは同期待ちで遅らせない）。
-                PreNotificationSyncScheduler.scheduleFor(context, triggerAtMillis)
-                true
-            }.getOrDefault(false)
+            }
+            return scheduled
         }
 
         private fun cancelScheduledAlarms(context: Context) {
@@ -490,7 +495,22 @@ private suspend fun deliverAdditionalNotification(
         .setStyle(NotificationCompat.BigTextStyle().bigText(body))
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setCategory(NotificationCompat.CATEGORY_ALARM)
-        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        // ロック画面では科目・教員・教室を出さず、汎用文だけ見せる。
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        .setPublicVersion(
+            NotificationCompat.Builder(context, CHANNEL_ID_SHARED)
+                .setSmallIcon(R.drawable.ic_notification_school)
+                .setContentTitle(context.getString(additionalLessonPublicTitleRes(spec.moment)))
+                .build()
+        )
+        // 対象時刻（開始／終了）＋数分で自動消去する。
+        .setTimeoutAfter(
+            ReminderSchedulingPolicy.timeoutAfterMillis(
+                LocalDateTime.now(ZoneId.systemDefault()),
+                target.plusMinutes(ReminderSchedulingPolicy.LESSON_EXPIRY_GRACE_MINUTES),
+                60_000L
+            )
+        )
         .setOnlyAlertOnce(true)
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)
@@ -665,6 +685,8 @@ private fun createNotificationChannel(context: Context) {
     manager.createNotificationChannel(
         NotificationChannel(CHANNEL_ID_SHARED, "授業通知", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "授業開始・終了前の通知"
+            // Live Updates（常駐・公開）と共有するチャンネルのため上限はPUBLICのまま。
+            // 通常通知はBuilder側のVISIBILITY_PRIVATEでより隠す方向に効く。
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             enableVibration(true)
         }

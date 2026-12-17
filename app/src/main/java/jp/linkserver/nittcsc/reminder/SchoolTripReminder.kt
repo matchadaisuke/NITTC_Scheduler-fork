@@ -215,7 +215,28 @@ object SchoolTripReminder {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            // ロック画面では科目等を出さず、汎用文だけ見せる。
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(appContext, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_notification_school)
+                    .setContentTitle(
+                        appContext.getString(
+                            if (kind == SchoolTripKind.ARRIVAL) R.string.school_arrival_notification_title
+                            else R.string.school_departure_notification_title
+                        )
+                    )
+                    .build()
+            )
+            // 登校／下校時刻＋猶予で自動消去する。
+            .setTimeoutAfter(
+                ReminderSchedulingPolicy.timeoutAfterMillis(
+                    now,
+                    LocalDateTime.of(date, baseTime)
+                        .plusMinutes(ReminderSchedulingPolicy.EXPIRY_GRACE_MINUTES),
+                    60_000L
+                )
+            )
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(openApp)
@@ -264,7 +285,13 @@ object SchoolTripReminder {
 
     private fun createChannel(context: Context) {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, context.getString(R.string.school_trip_channel_name), NotificationManager.IMPORTANCE_HIGH)
+            NotificationChannel(
+                CHANNEL_ID,
+                context.getString(R.string.school_trip_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+            }
         )
     }
 

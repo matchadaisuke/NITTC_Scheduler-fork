@@ -1,5 +1,7 @@
 package jp.linkserver.nittcsc.reminder
 
+import jp.linkserver.nittcsc.logic.reminderIsDue
+import java.time.Duration
 import java.time.LocalDateTime
 
 internal object ReminderSchedulingPolicy {
@@ -48,6 +50,35 @@ internal object ReminderSchedulingPolicy {
         } else {
             PastReminderAction.CANCEL_RESERVATION_ONLY
         }
+
+    /**
+     * 予定リマインダーの配信時時刻判定（課題側 `reminderIsDue` と対称）。
+     * 予約時に埋め込んだ予定時刻 [expected] が現在の設定と食い違う古い予約や、
+     * 通知時刻より前・猶予（15分）より後に発火した予約では配信しない。
+     * [expected] が無い旧版の予約は、現在の通知時刻に対する窓判定だけ行う。
+     */
+    fun planReminderIsDue(
+        expected: LocalDateTime?,
+        current: LocalDateTime,
+        now: LocalDateTime
+    ): Boolean =
+        (expected == null || expected == current) && reminderIsDue(current, current, now)
+
+    /** 期限を過ぎてから通知を残す猶予。課題・予定は期限＋この猶予で自動消去する。 */
+    const val EXPIRY_GRACE_MINUTES = 15L
+
+    /** 授業系通知を開始・終了時刻後も残す猶予。 */
+    const val LESSON_EXPIRY_GRACE_MINUTES = 5L
+
+    /**
+     * `setTimeoutAfter` 用の残り時間。[expiresAt] が既に過ぎていても、
+     * 配信直後に消えないよう [minimumMillis] は必ず確保する。
+     */
+    fun timeoutAfterMillis(
+        now: LocalDateTime,
+        expiresAt: LocalDateTime,
+        minimumMillis: Long
+    ): Long = Duration.between(now, expiresAt).toMillis().coerceAtLeast(minimumMillis)
 
     const val WORST_CASE_LESSON_ALARM_COUNT =
         (LESSON_ALARM_HORIZON_DAYS.toInt() + 1) *

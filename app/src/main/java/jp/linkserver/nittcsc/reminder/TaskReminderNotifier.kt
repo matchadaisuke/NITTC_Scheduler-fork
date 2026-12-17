@@ -85,7 +85,25 @@ internal object TaskReminderNotifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(buildReminderBody(appContext, task)))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            // ロック画面では課題名を出さず、汎用文だけ見せる。
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(appContext, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_notification_assignment)
+                    .setContentTitle(appContext.getString(R.string.task_reminder_notification_title))
+                    .build()
+            )
+            // 期限＋猶予で自動消去し、陳腐化した通知を残さない。
+            .setTimeoutAfter(
+                ReminderSchedulingPolicy.timeoutAfterMillis(
+                    LocalDateTime.now(ZoneId.systemDefault()),
+                    LocalDateTime.of(
+                        task.dueDate,
+                        LocalTime.of(task.dueHour, task.dueMinute)
+                    ).plusMinutes(ReminderSchedulingPolicy.EXPIRY_GRACE_MINUTES),
+                    ReminderSchedulingPolicy.TASK_LATE_DELIVERY_GRACE_MILLIS
+                )
+            )
             .setAutoCancel(true)
             .setContentIntent(openAppPendingIntent(appContext, task.id))
             .build()
@@ -189,7 +207,7 @@ internal object TaskReminderNotifier {
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = context.getString(R.string.task_reminder_channel_desc)
-            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
             enableVibration(true)
         }
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
