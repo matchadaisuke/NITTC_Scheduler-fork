@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.viewmodel
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -52,6 +53,7 @@ import jp.linkserver.nittcsc.sync.SyncResult
 import jp.linkserver.goldy.CheckOutcome
 import jp.linkserver.nittcsc.update.AppUpdates
 import jp.linkserver.goldy.GoldyState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -207,13 +209,25 @@ class SchedulerViewModel(
 
     val snackbarMessages = _snackbarMessages.asSharedFlow()
 
+    /**
+     * 保存系処理の共通ラッパー。例外でクラッシュさせず、失敗をSnackbarで知らせる。
+     * 成功メッセージは処理が完了した場合のみ表示する（従来挙動）。
+     * キャンセルは失敗として扱わず、そのまま伝播させる。
+     */
     private fun launchRepositoryUpdate(
         successMessage: String? = null,
         action: suspend () -> Unit
     ) {
         viewModelScope.launch {
-            action()
-            successMessage?.let { _snackbarMessages.emit(it) }
+            try {
+                action()
+                successMessage?.let { _snackbarMessages.emit(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("SchedulerViewModel", "保存処理に失敗しました", e)
+                _snackbarMessages.emit("保存に失敗しました。もう一度お試しください。")
+            }
         }
     }
 
@@ -427,7 +441,7 @@ class SchedulerViewModel(
 
     fun saveSyncProfile(userNickname: String, deviceName: String, password: String, autoSyncEnabled: Boolean, conflictAutoNewerFirst: Boolean = false) {
         val manager = syncManager ?: return
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             manager.updateProfile(userNickname, deviceName, password, autoSyncEnabled, conflictAutoNewerFirst)
         }
     }
@@ -483,15 +497,14 @@ class SchedulerViewModel(
     }
 
     fun setLessonCancelled(date: LocalDate, slotIndex: Int, cancelled: Boolean) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.setLessonCancelled(date, slotIndex, cancelled)
         }
     }
 
     fun saveChangedLesson(date: LocalDate, slotIndex: Int, subject: String, teacher: String, location: String?) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("授業変更を保存しました。") {
             repository.upsertChangedLesson(date, slotIndex, subject, teacher, location)
-            _snackbarMessages.emit("授業変更を保存しました。")
         }
     }
 
@@ -500,9 +513,8 @@ class SchedulerViewModel(
     }
 
     fun clearChangedLesson(date: LocalDate, slotIndex: Int) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("授業変更を解除しました。") {
             repository.deleteChangedLesson(date, slotIndex)
-            _snackbarMessages.emit("授業変更を解除しました。")
         }
     }
 
@@ -511,16 +523,14 @@ class SchedulerViewModel(
     }
 
     fun saveLessonNote(date: LocalDate, slotIndex: Int, text: String) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("授業メモを保存しました。") {
             repository.upsertLessonNote(date, slotIndex, text)
-            _snackbarMessages.emit("授業メモを保存しました。")
         }
     }
 
     fun deleteLessonNote(date: LocalDate, slotIndex: Int) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("授業メモを削除しました。") {
             repository.deleteLessonNote(date, slotIndex)
-            _snackbarMessages.emit("授業メモを削除しました。")
         }
     }
 
@@ -541,43 +551,43 @@ class SchedulerViewModel(
     }
 
     fun toggleDayType(date: LocalDate) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.toggleDayType(date)
         }
     }
 
     fun saveDayType(date: LocalDate, dayType: DayType) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.upsertDayType(date, dayType)
         }
     }
 
     fun saveDayTypes(dates: List<LocalDate>, dayType: DayType) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.upsertDayTypes(dates, dayType)
         }
     }
 
     fun saveLessonOverride(date: LocalDate, dayOfWeek: Int, dayType: DayType) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.upsertLessonOverride(date, dayOfWeek, dayType)
         }
     }
 
     fun clearLessonOverride(date: LocalDate) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.clearLessonOverride(date)
         }
     }
 
     fun updateHolidaySpecialLabel(date: LocalDate, label: HolidaySpecialLabel?) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.updateHolidaySpecialLabel(date, label)
         }
     }
 
     fun prepareNextAcademicYear() {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             val created = repository.prepareNextAcademicYear()
             if (created) {
                 _snackbarMessages.emit("次年度前期の準備を開始しました。")
@@ -590,7 +600,7 @@ class SchedulerViewModel(
     }
 
     fun updateTerm(startDate: LocalDate, endDate: LocalDate) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             if (repository.updateTerm(startDate, endDate)) {
                 _snackbarMessages.emit("期間を更新しました。")
             } else {
@@ -618,7 +628,7 @@ class SchedulerViewModel(
         arrivalHour: Int,
         arrivalMinute: Int
     ) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.updateExamTimetableSettings(
                 periodsPerDay = periodsPerDay,
                 periodDurationMin = periodDurationMin,
@@ -637,9 +647,8 @@ class SchedulerViewModel(
         schedule: ExamDayScheduleEntity,
         lessons: List<ExamLessonEntity>
     ) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("テスト時間割を保存しました。") {
             repository.saveExamDaySchedule(schedule, lessons)
-            _snackbarMessages.emit("テスト時間割を保存しました。")
         }
     }
 
@@ -647,22 +656,20 @@ class SchedulerViewModel(
         schedules: List<ExamDayScheduleEntity>,
         lessons: List<ExamLessonEntity>
     ) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("テスト時間割を保存しました。") {
             repository.saveExamPeriodSchedules(schedules, lessons)
-            _snackbarMessages.emit("テスト時間割を保存しました。")
         }
     }
 
     fun saveExamLessonMemo(date: LocalDate, slotIndex: Int, text: String) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.updateExamLessonMemo(date, slotIndex, text)
         }
     }
 
     fun deleteExamDaySchedule(date: LocalDate) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("テスト時間割を削除しました。") {
             repository.deleteExamDaySchedule(date)
-            _snackbarMessages.emit("テスト時間割を削除しました。")
         }
     }
 
@@ -723,7 +730,7 @@ class SchedulerViewModel(
     }
 
     fun toggleTlsSync(enabled: Boolean) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.toggleTlsSync(enabled)
             syncManager?.onTlsSettingChanged(enabled)
         }
@@ -782,16 +789,14 @@ class SchedulerViewModel(
     }
 
     fun addLessonNotificationExclusion(subject: String, teacher: String?, matchTeacher: Boolean) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("授業前通知の例外を追加しました。") {
             repository.upsertLessonNotificationExclusion(subject, teacher, matchTeacher)
-            _snackbarMessages.emit("授業前通知の例外を追加しました。")
         }
     }
 
     fun deleteLessonNotificationExclusion(exclusion: LessonNotificationExclusionEntity) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("授業前通知の例外を削除しました。") {
             repository.deleteLessonNotificationExclusion(exclusion.id)
-            _snackbarMessages.emit("授業前通知の例外を削除しました。")
         }
     }
 
@@ -809,13 +814,12 @@ class SchedulerViewModel(
         departureHour: Int,
         departureMinute: Int
     ) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("時間割設定を保存しました。") {
             repository.updateScheduleSettings(
                 periodsPerDay, periodDurationMin, breakBetweenPeriodsMin,
                 lunchBreakMin, lunchAfterPeriod, firstPeriodStartHour, firstPeriodStartMinute, periodLabelStyle,
                 arrivalHour, arrivalMinute, departureHour, departureMinute
             )
-            _snackbarMessages.emit("時間割設定を保存しました。")
         }
     }
 
@@ -833,7 +837,7 @@ class SchedulerViewModel(
         departureHour: Int,
         departureMinute: Int
     ) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.updateScheduleSettings(
                 periodsPerDay, periodDurationMin, breakBetweenPeriodsMin,
                 lunchBreakMin, lunchAfterPeriod, firstPeriodStartHour, firstPeriodStartMinute, periodLabelStyle,
@@ -847,10 +851,10 @@ class SchedulerViewModel(
     }
 
     fun saveLongBreak(id: Long?, name: String, startDate: LocalDate, endDate: LocalDate) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             if (name.isBlank()) {
                 _snackbarMessages.emit("長期休みの名前を入力してください。")
-                return@launch
+                return@launchRepositoryUpdate
             }
             repository.upsertLongBreak(id, name, startDate, endDate)
             _snackbarMessages.emit("長期休みを保存しました。")
@@ -858,9 +862,8 @@ class SchedulerViewModel(
     }
 
     fun deleteLongBreak(longBreak: LongBreakEntity) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("長期休みを削除しました。") {
             repository.deleteLongBreak(longBreak)
-            _snackbarMessages.emit("長期休みを削除しました。")
         }
     }
 
@@ -871,9 +874,8 @@ class SchedulerViewModel(
         slotIndex: Int,
         draft: LessonDraft
     ) {
-        viewModelScope.launch {
+        launchRepositoryUpdate("${dayLabel(dayOfWeek)} ${slotIndex + 1}枠目を保存しました。") {
             repository.upsertLesson(academicYear, timetableTerm, dayOfWeek, slotIndex, draft)
-            _snackbarMessages.emit("${dayLabel(dayOfWeek)} ${slotIndex + 1}枠目を保存しました。")
         }
     }
 
@@ -884,7 +886,7 @@ class SchedulerViewModel(
         slotIndex: Int,
         draft: LessonDraft
     ) {
-        viewModelScope.launch {
+        launchRepositoryUpdate {
             repository.upsertLesson(academicYear, timetableTerm, dayOfWeek, slotIndex, draft)
         }
     }
@@ -1071,6 +1073,8 @@ class SchedulerViewModel(
             try {
                 repository.importAllData(json)
                 _snackbarMessages.emit("インポートが完了しました。")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IllegalArgumentException) {
                 _snackbarMessages.emit(e.message ?: "インポートに失敗しました。ファイルを確認してください。")
             } catch (e: Exception) {

@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.NITTCScheduler" parent="Theme.AppCompat.DayNight.NoActionBar" />
+    <!--
+      windowBackground は Compose テーマの LightBackground (ui/theme/Color.kt) と同色。
+      起動直後（スプラッシュ〜初回描画）に純白が一瞬出るフラッシュを防ぐ。
+      Android 12+ のシステムスプラッシュ背景も、単色の windowBackground が既定で使われる。
+      core-splashscreen 依存はないため、テーマのみで整備する。
+    -->
+    <style name="Theme.NITTCScheduler" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">#EAF2F6</item>
+    </style>
 </resources>

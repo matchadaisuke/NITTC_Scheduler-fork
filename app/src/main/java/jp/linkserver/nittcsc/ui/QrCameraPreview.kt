@@ -38,6 +38,15 @@ import jp.linkserver.nittcsc.qr.QrCameraMetering
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * 解析フレームの間引き。デコードは単一スレッドで重いため、全フレームは回さず
+ * 最低間隔を空け、未検出が続く間はさらに伸ばして発熱・電池消費を抑える。
+ * 検出直後は最低間隔へ戻すので、複数QRの連続読み取りや検出枠の追跡は鈍らない。
+ */
+private const val QR_DECODE_MIN_INTERVAL_MS = 80L
+private const val QR_DECODE_MAX_INTERVAL_MS = 200L
+private const val QR_DECODE_BACKOFF_AFTER_MISSES = 8
+
 /** 読み取りのたびにカメラを閉じず、複数QRを続けて取得する。 */
 @androidx.annotation.OptIn(markerClass = [TransformExperimental::class])
 @Composable
@@ -69,25 +78,45 @@ internal fun QrCameraPreview(
         val executor = Executors.newSingleThreadExecutor()
         val mainExecutor = ContextCompat.getMainExecutor(context)
         val preview = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
+        // 1080p全画面デコードは過剰なため720p級へ。QRの密度に対しては
+        // 間引き（下記）と合わせて読み取り成功率を実機で確認すること。
         val resolution = ResolutionSelector.Builder()
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-            .setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+            .setResolutionStrategy(ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
             .build()
         val analysis = ImageAnalysis.Builder().setResolutionSelector(resolution)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
         val decoder = QrCameraDecoder()
         val transformFactory = ImageProxyTransformFactory()
         var lastMeteringFrame = 0L
+        var lastDecodeAt = 0L
+        var consecutiveMisses = 0
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_STOP) metering.reset()
         }
         owner.lifecycle.addObserver(lifecycleObserver)
         analysis.setAnalyzer(executor) { image ->
             try {
-                if (!disposed.get() && analyzing.get()) {
+                if (!analyzing.get()) {
+                    // 再開直後の1枚目は間引かず即デコードする。
+                    lastDecodeAt = 0L
+                    consecutiveMisses = 0
+                } else if (!disposed.get()) {
+                    val decodeIntervalMs = if (consecutiveMisses >= QR_DECODE_BACKOFF_AFTER_MISSES) {
+                        QR_DECODE_MAX_INTERVAL_MS
+                    } else {
+                        QR_DECODE_MIN_INTERVAL_MS
+                    }
+                    val frameAt = SystemClock.elapsedRealtime()
+                    if (lastDecodeAt != 0L && frameAt - lastDecodeAt < decodeIntervalMs) {
+                        // 間引き対象フレームはデコードせず捨てる（finallyでcloseされる）。
+                        return@setAnalyzer
+                    }
+                    lastDecodeAt = frameAt
                     // Previewと同じViewPortだけを読む。解析位置はバッファの元の座標へ戻す。
                     val crop = image.cropRect
                     val result = decoder.read(image)
+                    consecutiveMisses = if (result != null) 0 else consecutiveMisses + 1
                     val now = SystemClock.elapsedRealtime()
                     if (result != null || now - lastMeteringFrame >= 500L) {
                         lastMeteringFrame = now

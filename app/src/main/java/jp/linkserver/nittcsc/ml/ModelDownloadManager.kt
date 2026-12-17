@@ -20,11 +20,7 @@ import okhttp3.Interceptor
 import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
-import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 sealed class DownloadState {
     data object Idle : DownloadState()
@@ -33,43 +29,58 @@ sealed class DownloadState {
     data class Error(val exception: Throwable) : DownloadState()
 }
 
+/**
+ * モデルダウンロードで Authorization ヘッダーを送ってよいホストかどうか。
+ * 初期URLと同一ホスト、または Hugging Face 系（huggingface.co / hf.co とそのサブドメイン、
+ * CDN リダイレクト先を含む）のみ許可する。類似ドメイン（evilhuggingface.co、
+ * huggingface.co.evil.example 等）は許可しない。
+ */
+internal fun isModelDownloadAuthorizationHostAllowed(host: String, initialHost: String?): Boolean {
+    val normalizedHost = host.lowercase()
+    if (!initialHost.isNullOrBlank() && normalizedHost == initialHost.lowercase()) return true
+    return normalizedHost == "huggingface.co" ||
+        normalizedHost.endsWith(".huggingface.co") ||
+        normalizedHost == "hf.co" ||
+        normalizedHost.endsWith(".hf.co")
+}
+
 class ModelDownloadManager(private val context: Context) {
     private val client = buildOkHttpClient(authToken = null)
     private val incompleteSuffix = ".partial"
 
-    private fun buildOkHttpClient(authToken: String?): OkHttpClient {
-        try {
-            val trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
-                override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
-                override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-            })
+    private fun buildOkHttpClient(authToken: String?, initialHost: String? = null): OkHttpClient {
+        // 証明書・ホスト名検証は OkHttp / プラットフォーム標準の通常検証に任せる。
+        // 全証明書を信頼する設定やホスト名検証の無効化は行わない。
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.MINUTES)
+            .writeTimeout(5, TimeUnit.MINUTES)
+            .callTimeout(60, TimeUnit.MINUTES)
 
-            val sslContext = SSLContext.getInstance("SSL")
-            sslContext.init(null, trustAllCerts, java.security.SecureRandom())
-
-            val builder = OkHttpClient.Builder()
-                .sslSocketFactory(sslContext.socketFactory, trustAllCerts[0] as X509TrustManager)
-                .hostnameVerifier { _, _ -> true }
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(5, TimeUnit.MINUTES)
-                .writeTimeout(5, TimeUnit.MINUTES)
-                .callTimeout(60, TimeUnit.MINUTES)
-
-            // リダイレクト先（CDNドメイン）にもAuthorizationヘッダーを引き継ぐ
-            if (!authToken.isNullOrBlank()) {
-                builder.addNetworkInterceptor(Interceptor { chain ->
-                    val req = chain.request().newBuilder()
+        if (!authToken.isNullOrBlank()) {
+            // Hugging Face は resolve URL から CDN ホストへリダイレクトするため、
+            // ネットワークインターセプタで各リクエスト（リダイレクト先含む）を判定する。
+            // ただしトークンを送るのは https かつ許可ホスト（初期ホスト同一、
+            // または huggingface.co / hf.co 系）のみ。それ以外では付けず、既存値も除去する。
+            builder.addNetworkInterceptor(Interceptor { chain ->
+                val original = chain.request()
+                val req = if (
+                    original.url.isHttps &&
+                    isModelDownloadAuthorizationHostAllowed(original.url.host, initialHost)
+                ) {
+                    original.newBuilder()
                         .header("Authorization", "Bearer $authToken")
                         .build()
-                    chain.proceed(req)
-                })
-            }
-
-            return builder.build()
-        } catch (e: Exception) {
-            return OkHttpClient()
+                } else {
+                    original.newBuilder()
+                        .removeHeader("Authorization")
+                        .build()
+                }
+                chain.proceed(req)
+            })
         }
+
+        return builder.build()
     }
 
     /**
@@ -79,9 +90,14 @@ class ModelDownloadManager(private val context: Context) {
         try {
             emit(DownloadState.Downloading(0f, 0f))
             
-            // トークンがある場合はNetworkInterceptorでリダイレクト先にも認証ヘッダーを付けるクライアントを使用
-            val httpClient = if (!authToken.isNullOrBlank()) buildOkHttpClient(authToken) else client
             val request = Request.Builder().url(modelUrl).build()
+            // トークンがある場合は、許可ホスト（初期ホスト同一 / Hugging Face系CDN）に限り
+            // リダイレクト先にも認証ヘッダーを付けるクライアントを使用
+            val httpClient = if (!authToken.isNullOrBlank()) {
+                buildOkHttpClient(authToken, initialHost = request.url.host)
+            } else {
+                client
+            }
             val call = httpClient.newCall(request)
             
             val response = call.execute()

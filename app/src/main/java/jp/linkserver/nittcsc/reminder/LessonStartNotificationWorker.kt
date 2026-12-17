@@ -139,7 +139,7 @@ class LessonStartNotificationWorker(
                 post = {
                     notifyStandardReminder(notificationId, buildStandardNotification(
                         displayMinutesBefore(minutesBefore, Duration.between(LocalDateTime.now(), actualLessonStart).toMillis()),
-                        lesson, slot, pendingIntent))
+                        lesson, slot, pendingIntent, actualLessonStart))
                 })
         }
         return Result.success()
@@ -149,7 +149,8 @@ class LessonStartNotificationWorker(
         minutesBefore: Int,
         lesson: ResolvedLesson,
         slot: ClassSlot,
-        pendingIntent: PendingIntent
+        pendingIntent: PendingIntent,
+        lessonStart: LocalDateTime
     ): Notification {
         val next = nextLessonForTemplate
         val values = LessonNotificationTemplateValues(
@@ -179,7 +180,25 @@ class LessonStartNotificationWorker(
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            // ロック画面では科目・教員・教室を出さず、汎用文だけ見せる。
+            // （常駐のLive Updatesは対象外で、従来どおり公開のまま。）
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_notification_person_raised_hand)
+                    .setContentTitle(
+                        applicationContext.getString(R.string.lesson_start_notification_title)
+                    )
+                    .build()
+            )
+            // 開始時刻＋数分で自動消去する。
+            .setTimeoutAfter(
+                ReminderSchedulingPolicy.timeoutAfterMillis(
+                    LocalDateTime.now(),
+                    lessonStart.plusMinutes(ReminderSchedulingPolicy.LESSON_EXPIRY_GRACE_MINUTES),
+                    60_000L
+                )
+            )
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
@@ -447,6 +466,8 @@ class LessonStartNotificationWorker(
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = applicationContext.getString(R.string.lesson_start_notification_channel_desc)
+            // Live Updates（常駐・公開）と共有するチャンネルのため上限はPUBLICのまま。
+            // 通常通知はBuilder側のVISIBILITY_PRIVATEでより隠す方向に効く。
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             enableVibration(true)
         }
@@ -466,8 +487,11 @@ class LessonStartNotificationWorker(
         private const val HORIZON_DAYS = 30L
         private const val ONE_MINUTE_MS = 60_000L
         private const val LIVE_UPDATE_FAST_REFRESH_THRESHOLD_MS = 10 * ONE_MINUTE_MS
-        private const val LIVE_UPDATE_SMOOTH_REFRESH_MS = 2_000L
-        private const val LIVE_UPDATE_KEEP_ALIVE_MS = 15_000L
+        // 秒表示はChronometerが自動で進めるため、再投稿は5秒間隔で十分
+        // （分表示・進捗の遅れは最大5秒）。keep-aliveも30秒へ伸ばし、
+        // 通知IPCとフォアグラウンド昇格の繰り返しを減らす。
+        private const val LIVE_UPDATE_SMOOTH_REFRESH_MS = 5_000L
+        private const val LIVE_UPDATE_KEEP_ALIVE_MS = 30_000L
         private const val ALARM_PREFERENCES = "lesson_start_notification_alarms"
         private const val ALARM_KEYS = "scheduled_alarm_keys"
         private const val PLAN_KEY = "schedule_v2"

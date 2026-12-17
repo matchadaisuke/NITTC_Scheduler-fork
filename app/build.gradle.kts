@@ -96,7 +96,7 @@ tasks.register("prepareAiRuntimeRelease") {
 
 val appVersionName = providers.gradleProperty("APP_VERSION_NAME")
     .orElse(providers.environmentVariable("APP_VERSION_NAME"))
-    .orElse("1.2.0-IntDev")
+    .orElse("1.3.2")
     .get()
     .trim()
     .also { require(it.isNotBlank()) { "APP_VERSION_NAME must not be blank" } }
@@ -104,7 +104,7 @@ val appVersionName = providers.gradleProperty("APP_VERSION_NAME")
 // フォーク拡張: バージョンコードを環境変数/Gradleプロパティで上書き可能にする（既定は本家の値）。
 val appVersionCode = providers.gradleProperty("APP_VERSION_CODE")
     .orElse(providers.environmentVariable("APP_VERSION_CODE"))
-    .orElse("21")
+    .orElse("132")
     .get()
     .toIntOrNull()
     ?.also { require(it > 0) { "APP_VERSION_CODE must be greater than zero" } }

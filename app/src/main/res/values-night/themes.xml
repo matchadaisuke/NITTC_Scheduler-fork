@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      ダークモード用。windowBackground は Compose テーマの DarkBackground
+      (ui/theme/Color.kt) と同色にし、起動時の白/黒フラッシュを防ぐ。
+      values/themes.xml のスタイル定義を丸ごと置き換えるため parent も明記する。
+    -->
+    <style name="Theme.NITTCScheduler" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">#0A1013</item>
+    </style>
+</resources>

@@ -568,7 +568,7 @@ fun VlmImportScreen(
                 },
                 actions = {
                     IconButton(onClick = { showDownloadSettingsDialog = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.cd_settings))
+                        Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.cd_settings))
                     }
                 }
             )
@@ -609,14 +609,14 @@ fun VlmImportScreen(
                                         modifier = Modifier.padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.Psychology, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Icon(Icons.Filled.Psychology, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(stringResource(R.string.label_model_to_use), style = MaterialTheme.typography.labelSmall)
                                             Text(currentModelName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                                         }
                                         if (recognizedModels.size > 1) {
-                                            Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.desc_switch_models))
+                                            Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.desc_switch_models))
                                         }
                                     }
                                 }
@@ -637,7 +637,7 @@ fun VlmImportScreen(
                                                 },
                                                 leadingIcon = {
                                                     if (activeModelFile?.name == fileName) {
-                                                        Icon(Icons.Default.Check, contentDescription = null)
+                                                        Icon(Icons.Filled.Check, contentDescription = null)
                                                     }
                                                 }
                                             )
@@ -667,14 +667,14 @@ fun VlmImportScreen(
                                         modifier = Modifier.padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                        Icon(Icons.Filled.AutoFixHigh, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(stringResource(R.string.label_json_correction_model), style = MaterialTheme.typography.labelSmall)
                                             Text(jsonCorrectionModelName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                                         }
                                         if (recognizedModels.isNotEmpty()) {
-                                            Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.desc_switch_models))
+                                            Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.desc_switch_models))
                                         }
                                     }
                                 }
@@ -694,7 +694,7 @@ fun VlmImportScreen(
                                             },
                                             leadingIcon = {
                                                 if (!disableJsonCorrection && jsonCorrectionModelFile == null) {
-                                                    Icon(Icons.Default.Check, contentDescription = null)
+                                                    Icon(Icons.Filled.Check, contentDescription = null)
                                                 }
                                             }
                                         )
@@ -707,7 +707,7 @@ fun VlmImportScreen(
                                             },
                                             leadingIcon = {
                                                 if (disableJsonCorrection) {
-                                                    Icon(Icons.Default.Check, contentDescription = null)
+                                                    Icon(Icons.Filled.Check, contentDescription = null)
                                                 }
                                             }
                                         )
@@ -723,7 +723,7 @@ fun VlmImportScreen(
                                                 },
                                                 leadingIcon = {
                                                     if (!disableJsonCorrection && jsonCorrectionModelFile?.name == fileName) {
-                                                        Icon(Icons.Default.Check, contentDescription = null)
+                                                        Icon(Icons.Filled.Check, contentDescription = null)
                                                     }
                                                 }
                                             )
@@ -741,7 +741,7 @@ fun VlmImportScreen(
                                         showSelectionDialog = true
                                     }
                                 ) {
-                                    Icon(Icons.Default.TableChart, contentDescription = null)
+                                    Icon(Icons.Filled.TableChart, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
                                     Text(stringResource(R.string.btn_timetable))
                                 }
@@ -753,7 +753,7 @@ fun VlmImportScreen(
                                         showSelectionDialog = true
                                     }
                                 ) {
-                                    Icon(Icons.Default.CalendarMonth, contentDescription = null)
+                                    Icon(Icons.Filled.CalendarMonth, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
                                     Text(stringResource(R.string.btn_ab_table))
                                 }
@@ -787,11 +787,11 @@ fun VlmImportScreen(
                                             downloadViewModel.hfToken = clip.getItemAt(0).text.toString()
                                         }
                                     }) {
-                                        Icon(Icons.Default.ContentPaste, contentDescription = stringResource(R.string.btn_paste))
+                                        Icon(Icons.Filled.ContentPaste, contentDescription = stringResource(R.string.btn_paste))
                                     }
                                     if (downloadViewModel.hfToken.isNotEmpty()) {
                                         IconButton(onClick = { onUpdateHfToken(downloadViewModel.hfToken) }) {
-                                            Icon(Icons.Default.Save, contentDescription = stringResource(R.string.btn_save))
+                                            Icon(Icons.Filled.Save, contentDescription = stringResource(R.string.btn_save))
                                         }
                                     }
                                 }
@@ -820,7 +820,7 @@ fun VlmImportScreen(
                                     Text(maskedToken, style = MaterialTheme.typography.bodyLarge)
                                 }
                                 IconButton(onClick = { onUpdateHfToken(null) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.btn_delete_token), tint = MaterialTheme.colorScheme.error)
+                                    Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.btn_delete_token), tint = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -853,7 +853,7 @@ fun VlmImportScreen(
                         Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(family, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                             Icon(
-                                imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                imageVector = if (isExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                                 contentDescription = if (isExpanded) stringResource(R.string.desc_close) else stringResource(R.string.desc_expand)
                             )
                         }
@@ -967,7 +967,7 @@ fun VlmImportScreen(
                                         downloadedModelFiles = downloadManager.getDownloadedModels()
                                         if (activeModelFile?.name == fileName) activeModelFile = null
                                     }) {
-                                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.btn_delete), tint = warningContentColor)
+                                        Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.btn_delete), tint = warningContentColor)
                                     }
                                 }
                             }
@@ -1009,7 +1009,7 @@ fun VlmImportScreen(
                                             isEditingResult = true
                                         }) {
                                             Icon(
-                                                Icons.Default.Edit,
+                                                Icons.Filled.Edit,
                                                 contentDescription = stringResource(R.string.btn_edit_result)
                                             )
                                         }
@@ -1036,7 +1036,7 @@ fun VlmImportScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null)
+                                    Icon(Icons.Filled.Refresh, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
                                     Text(stringResource(R.string.btn_reparse))
                                 }
@@ -1051,7 +1051,7 @@ fun VlmImportScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Icon(
-                                        if (showDebugDetail) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        if (showDebugDetail) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                                         contentDescription = null
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
@@ -1080,7 +1080,7 @@ fun VlmImportScreen(
                                     onClick = { checkAndApply() },
                                     modifier = Modifier.padding(top = 16.dp).fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Default.Check, contentDescription = null)
+                                    Icon(Icons.Filled.Check, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(stringResource(R.string.btn_apply_to_schedule))
                                 }
@@ -1090,7 +1090,7 @@ fun VlmImportScreen(
                                     modifier = Modifier.padding(top = 16.dp).fillMaxWidth(),
                                     enabled = false
                                 ) {
-                                    Icon(Icons.Default.Check, contentDescription = null)
+                                    Icon(Icons.Filled.Check, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(stringResource(R.string.btn_analyzing))
                                 }
@@ -1154,7 +1154,7 @@ fun VlmImportScreen(
                             cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
                         }
                     ) {
-                        Icon(Icons.Default.CameraAlt, contentDescription = null)
+                        Icon(Icons.Filled.CameraAlt, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.btn_take_photo))
                     }
@@ -1166,7 +1166,7 @@ fun VlmImportScreen(
                             photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
                     ) {
-                        Icon(Icons.Default.Image, contentDescription = null)
+                        Icon(Icons.Filled.Image, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.btn_select_image))
                     }

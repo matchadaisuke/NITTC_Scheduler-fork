@@ -52,67 +52,7 @@ internal class SchedulerDataTransfer(
         root.put("schema", "nittc-scheduler")
 
         if (settings != null) {
-            root.put("settings", org.json.JSONObject().also { s ->
-                s.put("termStart", settings.termStart.toString())
-                s.put("termEnd", settings.termEnd.toString())
-                s.put("activeAcademicYear", settings.activeAcademicYear)
-                s.put("enableLocalAi", settings.enableLocalAi)
-                s.put(
-                    "enableNaturalLanguageTaskAdd",
-                    settings.enableNaturalLanguageTaskAdd &&
-                        InternalFeatureFlags.NATURAL_LANGUAGE_TASK_ADD
-                )
-                s.put("enableLessonNotes", true)
-                s.put("hfToken", settings.hfToken)
-                s.put("periodsPerDay", settings.periodsPerDay)
-                s.put("periodDurationMin", settings.periodDurationMin)
-                s.put("breakBetweenPeriodsMin", settings.breakBetweenPeriodsMin)
-                s.put("lunchBreakMin", settings.lunchBreakMin)
-                s.put("lunchAfterPeriod", settings.lunchAfterPeriod)
-                s.put("firstPeriodStartHour", settings.firstPeriodStartHour)
-                s.put("firstPeriodStartMinute", settings.firstPeriodStartMinute)
-                s.put("useKosenMode", settings.useKosenMode)
-                s.put("periodLabelStyle", settings.periodLabelStyle.name)
-                s.put("enableSemesterTimetables", settings.enableSemesterTimetables)
-                s.put("secondTermStartMonth", settings.secondTermStartMonth)
-                s.put("secondTermStartDay", settings.secondTermStartDay)
-                s.put("useDrawerNavigation", settings.useDrawerNavigation)
-                s.put("showSyncButton", settings.showSyncButton)
-                s.put("addTasksToCalendar", settings.addTasksToCalendar)
-                s.put("showCurrentTimeMarker", settings.showCurrentTimeMarker)
-                s.put("arrivalHour", settings.arrivalHour)
-                s.put("arrivalMinute", settings.arrivalMinute)
-                s.put("arrivalTimeAuto", settings.arrivalTimeAuto)
-                s.put("departureHour", settings.departureHour)
-                s.put("departureMinute", settings.departureMinute)
-                s.put("unifyTaskPlanView", settings.unifyTaskPlanView)
-                s.put("showWeekdayOnDates", settings.showWeekdayOnDates)
-                s.put("enableTlsSync", settings.enableTlsSync)
-                s.put("useAdvancedTimeSettingsUi", settings.useAdvancedTimeSettingsUi)
-                s.put("lessonStartNotificationEnabled", settings.lessonStartNotificationEnabled)
-                s.put("lessonStartNotificationMinutesBefore", settings.lessonStartNotificationMinutesBefore)
-                s.put("lessonStartNotificationLiveUpdatesEnabled", settings.lessonStartNotificationLiveUpdatesEnabled)
-                s.put("lessonStartNotificationProgressCountsDown", settings.lessonStartNotificationProgressCountsDown)
-                s.put("lessonStartNotificationLiveUpdateEarlyMinutes", settings.lessonStartNotificationLiveUpdateEarlyMinutes)
-                s.put("lessonStartNotificationChipMode", settings.lessonStartNotificationChipMode.name)
-                s.put("syncLessonsToCalendar", settings.syncLessonsToCalendar)
-                if (settings.lessonCalendarSyncStart != null) s.put("lessonCalendarSyncStart", settings.lessonCalendarSyncStart.toString())
-                if (settings.lessonCalendarSyncEnd != null) s.put("lessonCalendarSyncEnd", settings.lessonCalendarSyncEnd.toString())
-                s.put("enableAbTimetable", settings.enableAbTimetable)
-                s.put("enableExamTimetable", settings.enableExamTimetable)
-                s.put("examPeriodsPerDay", settings.examPeriodsPerDay)
-                s.put("examPeriodDurationMin", settings.examPeriodDurationMin)
-                s.put("examBreakBetweenPeriodsMin", settings.examBreakBetweenPeriodsMin)
-                s.put("examLunchBreakMin", settings.examLunchBreakMin)
-                s.put("examLunchAfterPeriod", settings.examLunchAfterPeriod)
-                s.put("examFirstPeriodStartHour", settings.examFirstPeriodStartHour)
-                s.put("examFirstPeriodStartMinute", settings.examFirstPeriodStartMinute)
-                s.put("examArrivalHour", settings.examArrivalHour)
-                s.put("examArrivalMinute", settings.examArrivalMinute)
-                s.put("enableSaturdayClasses", settings.enableSaturdayClasses)
-                s.put("schedulePresetsJson", settings.schedulePresetsJson)
-                s.put("lessonNotificationConfigJson", settings.lessonNotificationConfigJson)
-            })
+            root.put("settings", exportedSettingsJson(settings))
         }
 
         root.put("lessons", org.json.JSONArray().also { arr ->
@@ -740,95 +680,12 @@ internal class SchedulerDataTransfer(
         val normalizedRoot = normalizeImportRoot(root, importVersion)
         require(!requireSettings || normalizedRoot.optJSONObject("settings") != null)
 
-        val settingsEntity = normalizedRoot.optJSONObject("settings")?.let { s ->
-            val termStart = LocalDate.parse(s.getString("termStart"))
-            val importedSecondTermMonth = s.optInt("secondTermStartMonth", 10)
-            val importedSecondTermDay = s.optInt("secondTermStartDay", 1)
-            val validSecondTermStart = jp.linkserver.nittcsc.logic.validSecondTermStart(
-                importedSecondTermMonth, importedSecondTermDay
-            )
-            SettingsEntity(
-                id = 1,
-                termStart = termStart,
-                termEnd = LocalDate.parse(s.getString("termEnd")),
-                activeAcademicYear = s.optInt("activeAcademicYear", 0)
-                    .takeIf { it > 0 } ?: academicYearForDate(termStart),
-                enableLocalAi = s.optBoolean("enableLocalAi", false),
-                enableNaturalLanguageTaskAdd =
-                    InternalFeatureFlags.NATURAL_LANGUAGE_TASK_ADD &&
-                        s.optBoolean("enableNaturalLanguageTaskAdd", false),
-                enableLessonNotes = true,
-                hfToken = if (s.has("hfToken") && !s.isNull("hfToken")) s.getString("hfToken") else null,
-                periodsPerDay = s.optInt("periodsPerDay", 4),
-                periodDurationMin = s.optInt("periodDurationMin", 90),
-                breakBetweenPeriodsMin = s.optInt("breakBetweenPeriodsMin", 10),
-                lunchBreakMin = s.optInt("lunchBreakMin", 60),
-                lunchAfterPeriod = s.optInt("lunchAfterPeriod", 2),
-                firstPeriodStartHour = s.optInt("firstPeriodStartHour", 8),
-                firstPeriodStartMinute = s.optInt("firstPeriodStartMinute", 40),
-                useKosenMode = s.optBoolean("useKosenMode", true),
-                periodLabelStyle = runCatching {
-                    PeriodLabelStyle.valueOf(s.getString("periodLabelStyle"))
-                }.getOrElse {
-                    if (s.optBoolean("useKosenMode", true)) {
-                        PeriodLabelStyle.PAIR_KOSHI
-                    } else {
-                        PeriodLabelStyle.SINGLE_KOSHI
-                    }
-                },
-                enableSemesterTimetables = s.optBoolean("enableSemesterTimetables", true),
-                secondTermStartMonth = if (validSecondTermStart) importedSecondTermMonth else 10,
-                secondTermStartDay = if (validSecondTermStart) importedSecondTermDay else 1,
-                useDrawerNavigation = s.optBoolean("useDrawerNavigation", false),
-                showSyncButton = s.optBoolean("showSyncButton", false),
-                addTasksToCalendar = s.optBoolean("addTasksToCalendar", false),
-                showCurrentTimeMarker = s.optBoolean("showCurrentTimeMarker", false),
-                arrivalHour = s.optInt("arrivalHour", 8),
-                arrivalMinute = s.optInt("arrivalMinute", 30),
-                arrivalTimeAuto = s.optBoolean("arrivalTimeAuto",
-                    jp.linkserver.nittcsc.logic.legacyArrivalTimeIsAutomatic(
-                        s.optInt("arrivalHour", 8), s.optInt("arrivalMinute", 30))),
-                departureHour = s.optInt("departureHour", -1),
-                departureMinute = s.optInt("departureMinute", -1),
-                unifyTaskPlanView = s.optBoolean("unifyTaskPlanView", false),
-                showWeekdayOnDates = s.optBoolean("showWeekdayOnDates", false),
-                enableTlsSync = s.optBoolean("enableTlsSync", false),
-                useAdvancedTimeSettingsUi = s.optBoolean("useAdvancedTimeSettingsUi", false),
-                lessonStartNotificationEnabled = s.optBoolean("lessonStartNotificationEnabled", false),
-                lessonStartNotificationMinutesBefore = s.optInt("lessonStartNotificationMinutesBefore", 10),
-                lessonStartNotificationLiveUpdatesEnabled = s.optBoolean("lessonStartNotificationLiveUpdatesEnabled", true),
-                lessonStartNotificationProgressCountsDown = s.optBoolean("lessonStartNotificationProgressCountsDown", false),
-                lessonStartNotificationLiveUpdateEarlyMinutes = s.optInt("lessonStartNotificationLiveUpdateEarlyMinutes", 0).coerceIn(0, 5),
-                lessonStartNotificationChipMode = runCatching {
-                    LessonStartNotificationChipMode.valueOf(
-                        s.optString(
-                            "lessonStartNotificationChipMode",
-                            LessonStartNotificationChipMode.MINUTE_TEXT.name
-                        )
-                    )
-                }.getOrDefault(LessonStartNotificationChipMode.MINUTE_TEXT),
-                syncLessonsToCalendar = s.optBoolean("syncLessonsToCalendar", false),
-                lessonCalendarSyncStart = s.optString("lessonCalendarSyncStart", "").takeIf { it.isNotBlank() }?.let(LocalDate::parse),
-                lessonCalendarSyncEnd = s.optString("lessonCalendarSyncEnd", "").takeIf { it.isNotBlank() }?.let(LocalDate::parse),
-                enableAbTimetable = s.optBoolean("enableAbTimetable", true),
-                initialSetupCompleted = true,
-                enableExamTimetable = importedExamTimetableEnabled(importVersion, s.optBoolean("enableExamTimetable", true)),
-                examPeriodsPerDay = s.optInt("examPeriodsPerDay", 4).coerceIn(1, 12),
-                examPeriodDurationMin = s.optInt("examPeriodDurationMin", 50).coerceIn(10, 180),
-                examBreakBetweenPeriodsMin = s.optInt("examBreakBetweenPeriodsMin", 20).coerceIn(0, 120),
-                examLunchBreakMin = s.optInt("examLunchBreakMin", 50).coerceIn(0, 180),
-                examLunchAfterPeriod = s.optInt("examLunchAfterPeriod", 3).coerceIn(
-                    0,
-                    s.optInt("examPeriodsPerDay", 4).coerceIn(1, 12)
-                ),
-                examFirstPeriodStartHour = s.optInt("examFirstPeriodStartHour", 8).coerceIn(0, 23),
-                examFirstPeriodStartMinute = s.optInt("examFirstPeriodStartMinute", 50).coerceIn(0, 59),
-                examArrivalHour = s.optInt("examArrivalHour", 8).coerceIn(0, 23),
-                examArrivalMinute = s.optInt("examArrivalMinute", 30).coerceIn(0, 59),
-                enableSaturdayClasses = s.optBoolean("enableSaturdayClasses", false),
-                schedulePresetsJson = s.optString("schedulePresetsJson", ""),
-                lessonNotificationConfigJson = s.optString("lessonNotificationConfigJson", "")
-            )
+        // hfToken はエクスポート対象外。JSON内に含まれていても（旧版バックアップ等）
+        // 取り込まず、端末側の既存トークンを保持する。設定行が無い端末では null のまま。
+        val existingHfToken = dao.getSettings()?.hfToken
+
+        val settingsEntity = normalizedRoot.optJSONObject("settings")?.let {
+            importedSettingsEntity(it, importVersion, existingHfToken)
         }
 
         val importedAcademicYear = settingsEntity?.activeAcademicYear
@@ -1298,6 +1155,173 @@ internal class SchedulerDataTransfer(
             root.put("lessonNotificationExclusions", org.json.JSONArray())
         }
     }
+}
+
+/**
+ * エクスポート用 settings JSON。hfToken は秘密情報のため含めない
+ * （MEGA同期ペイロードも exportAllData 経由でここを通る）。
+ */
+internal fun exportedSettingsJson(settings: SettingsEntity): org.json.JSONObject =
+    org.json.JSONObject().also { s ->
+        s.put("termStart", settings.termStart.toString())
+        s.put("termEnd", settings.termEnd.toString())
+        s.put("activeAcademicYear", settings.activeAcademicYear)
+        s.put("enableLocalAi", settings.enableLocalAi)
+        s.put(
+            "enableNaturalLanguageTaskAdd",
+            settings.enableNaturalLanguageTaskAdd &&
+                InternalFeatureFlags.NATURAL_LANGUAGE_TASK_ADD
+        )
+        s.put("enableLessonNotes", true)
+        // hfToken は秘密情報のためエクスポートに含めない。
+        // インポート時は端末側の既存トークンを保持する（importAllData 参照）。
+        s.put("periodsPerDay", settings.periodsPerDay)
+        s.put("periodDurationMin", settings.periodDurationMin)
+        s.put("breakBetweenPeriodsMin", settings.breakBetweenPeriodsMin)
+        s.put("lunchBreakMin", settings.lunchBreakMin)
+        s.put("lunchAfterPeriod", settings.lunchAfterPeriod)
+        s.put("firstPeriodStartHour", settings.firstPeriodStartHour)
+        s.put("firstPeriodStartMinute", settings.firstPeriodStartMinute)
+        s.put("useKosenMode", settings.useKosenMode)
+        s.put("periodLabelStyle", settings.periodLabelStyle.name)
+        s.put("enableSemesterTimetables", settings.enableSemesterTimetables)
+        s.put("secondTermStartMonth", settings.secondTermStartMonth)
+        s.put("secondTermStartDay", settings.secondTermStartDay)
+        s.put("useDrawerNavigation", settings.useDrawerNavigation)
+        s.put("showSyncButton", settings.showSyncButton)
+        s.put("addTasksToCalendar", settings.addTasksToCalendar)
+        s.put("showCurrentTimeMarker", settings.showCurrentTimeMarker)
+        s.put("arrivalHour", settings.arrivalHour)
+        s.put("arrivalMinute", settings.arrivalMinute)
+        s.put("arrivalTimeAuto", settings.arrivalTimeAuto)
+        s.put("departureHour", settings.departureHour)
+        s.put("departureMinute", settings.departureMinute)
+        s.put("unifyTaskPlanView", settings.unifyTaskPlanView)
+        s.put("showWeekdayOnDates", settings.showWeekdayOnDates)
+        s.put("enableTlsSync", settings.enableTlsSync)
+        s.put("useAdvancedTimeSettingsUi", settings.useAdvancedTimeSettingsUi)
+        s.put("lessonStartNotificationEnabled", settings.lessonStartNotificationEnabled)
+        s.put("lessonStartNotificationMinutesBefore", settings.lessonStartNotificationMinutesBefore)
+        s.put("lessonStartNotificationLiveUpdatesEnabled", settings.lessonStartNotificationLiveUpdatesEnabled)
+        s.put("lessonStartNotificationProgressCountsDown", settings.lessonStartNotificationProgressCountsDown)
+        s.put("lessonStartNotificationLiveUpdateEarlyMinutes", settings.lessonStartNotificationLiveUpdateEarlyMinutes)
+        s.put("lessonStartNotificationChipMode", settings.lessonStartNotificationChipMode.name)
+        s.put("syncLessonsToCalendar", settings.syncLessonsToCalendar)
+        if (settings.lessonCalendarSyncStart != null) s.put("lessonCalendarSyncStart", settings.lessonCalendarSyncStart.toString())
+        if (settings.lessonCalendarSyncEnd != null) s.put("lessonCalendarSyncEnd", settings.lessonCalendarSyncEnd.toString())
+        s.put("enableAbTimetable", settings.enableAbTimetable)
+        s.put("enableExamTimetable", settings.enableExamTimetable)
+        s.put("examPeriodsPerDay", settings.examPeriodsPerDay)
+        s.put("examPeriodDurationMin", settings.examPeriodDurationMin)
+        s.put("examBreakBetweenPeriodsMin", settings.examBreakBetweenPeriodsMin)
+        s.put("examLunchBreakMin", settings.examLunchBreakMin)
+        s.put("examLunchAfterPeriod", settings.examLunchAfterPeriod)
+        s.put("examFirstPeriodStartHour", settings.examFirstPeriodStartHour)
+        s.put("examFirstPeriodStartMinute", settings.examFirstPeriodStartMinute)
+        s.put("examArrivalHour", settings.examArrivalHour)
+        s.put("examArrivalMinute", settings.examArrivalMinute)
+        s.put("enableSaturdayClasses", settings.enableSaturdayClasses)
+        s.put("schedulePresetsJson", settings.schedulePresetsJson)
+        s.put("lessonNotificationConfigJson", settings.lessonNotificationConfigJson)
+    }
+
+/**
+ * インポート用 settings 行の構築。JSON内の hfToken は取り込まず、
+ * 端末側の既存トークン [existingHfToken] を保持する（旧版バックアップ対策）。
+ */
+internal fun importedSettingsEntity(
+    s: org.json.JSONObject,
+    importVersion: Int,
+    existingHfToken: String?
+): SettingsEntity {
+    val termStart = LocalDate.parse(s.getString("termStart"))
+    val importedSecondTermMonth = s.optInt("secondTermStartMonth", 10)
+    val importedSecondTermDay = s.optInt("secondTermStartDay", 1)
+    val validSecondTermStart = jp.linkserver.nittcsc.logic.validSecondTermStart(
+        importedSecondTermMonth, importedSecondTermDay
+    )
+    return SettingsEntity(
+        id = 1,
+        termStart = termStart,
+        termEnd = LocalDate.parse(s.getString("termEnd")),
+        activeAcademicYear = s.optInt("activeAcademicYear", 0)
+            .takeIf { it > 0 } ?: academicYearForDate(termStart),
+        enableLocalAi = s.optBoolean("enableLocalAi", false),
+        enableNaturalLanguageTaskAdd =
+            InternalFeatureFlags.NATURAL_LANGUAGE_TASK_ADD &&
+                s.optBoolean("enableNaturalLanguageTaskAdd", false),
+        enableLessonNotes = true,
+        hfToken = existingHfToken,
+        periodsPerDay = s.optInt("periodsPerDay", 4),
+        periodDurationMin = s.optInt("periodDurationMin", 90),
+        breakBetweenPeriodsMin = s.optInt("breakBetweenPeriodsMin", 10),
+        lunchBreakMin = s.optInt("lunchBreakMin", 60),
+        lunchAfterPeriod = s.optInt("lunchAfterPeriod", 2),
+        firstPeriodStartHour = s.optInt("firstPeriodStartHour", 8),
+        firstPeriodStartMinute = s.optInt("firstPeriodStartMinute", 40),
+        useKosenMode = s.optBoolean("useKosenMode", true),
+        periodLabelStyle = runCatching {
+            PeriodLabelStyle.valueOf(s.getString("periodLabelStyle"))
+        }.getOrElse {
+            if (s.optBoolean("useKosenMode", true)) {
+                PeriodLabelStyle.PAIR_KOSHI
+            } else {
+                PeriodLabelStyle.SINGLE_KOSHI
+            }
+        },
+        enableSemesterTimetables = s.optBoolean("enableSemesterTimetables", true),
+        secondTermStartMonth = if (validSecondTermStart) importedSecondTermMonth else 10,
+        secondTermStartDay = if (validSecondTermStart) importedSecondTermDay else 1,
+        useDrawerNavigation = s.optBoolean("useDrawerNavigation", false),
+        showSyncButton = s.optBoolean("showSyncButton", false),
+        addTasksToCalendar = s.optBoolean("addTasksToCalendar", false),
+        showCurrentTimeMarker = s.optBoolean("showCurrentTimeMarker", false),
+        arrivalHour = s.optInt("arrivalHour", 8),
+        arrivalMinute = s.optInt("arrivalMinute", 30),
+        arrivalTimeAuto = s.optBoolean("arrivalTimeAuto",
+            jp.linkserver.nittcsc.logic.legacyArrivalTimeIsAutomatic(
+                s.optInt("arrivalHour", 8), s.optInt("arrivalMinute", 30))),
+        departureHour = s.optInt("departureHour", -1),
+        departureMinute = s.optInt("departureMinute", -1),
+        unifyTaskPlanView = s.optBoolean("unifyTaskPlanView", false),
+        showWeekdayOnDates = s.optBoolean("showWeekdayOnDates", false),
+        enableTlsSync = s.optBoolean("enableTlsSync", false),
+        useAdvancedTimeSettingsUi = s.optBoolean("useAdvancedTimeSettingsUi", false),
+        lessonStartNotificationEnabled = s.optBoolean("lessonStartNotificationEnabled", false),
+        lessonStartNotificationMinutesBefore = s.optInt("lessonStartNotificationMinutesBefore", 10),
+        lessonStartNotificationLiveUpdatesEnabled = s.optBoolean("lessonStartNotificationLiveUpdatesEnabled", true),
+        lessonStartNotificationProgressCountsDown = s.optBoolean("lessonStartNotificationProgressCountsDown", false),
+        lessonStartNotificationLiveUpdateEarlyMinutes = s.optInt("lessonStartNotificationLiveUpdateEarlyMinutes", 0).coerceIn(0, 5),
+        lessonStartNotificationChipMode = runCatching {
+            LessonStartNotificationChipMode.valueOf(
+                s.optString(
+                    "lessonStartNotificationChipMode",
+                    LessonStartNotificationChipMode.MINUTE_TEXT.name
+                )
+            )
+        }.getOrDefault(LessonStartNotificationChipMode.MINUTE_TEXT),
+        syncLessonsToCalendar = s.optBoolean("syncLessonsToCalendar", false),
+        lessonCalendarSyncStart = s.optString("lessonCalendarSyncStart", "").takeIf { it.isNotBlank() }?.let(LocalDate::parse),
+        lessonCalendarSyncEnd = s.optString("lessonCalendarSyncEnd", "").takeIf { it.isNotBlank() }?.let(LocalDate::parse),
+        enableAbTimetable = s.optBoolean("enableAbTimetable", true),
+        initialSetupCompleted = true,
+        enableExamTimetable = importedExamTimetableEnabled(importVersion, s.optBoolean("enableExamTimetable", true)),
+        examPeriodsPerDay = s.optInt("examPeriodsPerDay", 4).coerceIn(1, 12),
+        examPeriodDurationMin = s.optInt("examPeriodDurationMin", 50).coerceIn(10, 180),
+        examBreakBetweenPeriodsMin = s.optInt("examBreakBetweenPeriodsMin", 20).coerceIn(0, 120),
+        examLunchBreakMin = s.optInt("examLunchBreakMin", 50).coerceIn(0, 180),
+        examLunchAfterPeriod = s.optInt("examLunchAfterPeriod", 3).coerceIn(
+            0,
+            s.optInt("examPeriodsPerDay", 4).coerceIn(1, 12)
+        ),
+        examFirstPeriodStartHour = s.optInt("examFirstPeriodStartHour", 8).coerceIn(0, 23),
+        examFirstPeriodStartMinute = s.optInt("examFirstPeriodStartMinute", 50).coerceIn(0, 59),
+        examArrivalHour = s.optInt("examArrivalHour", 8).coerceIn(0, 23),
+        examArrivalMinute = s.optInt("examArrivalMinute", 30).coerceIn(0, 59),
+        enableSaturdayClasses = s.optBoolean("enableSaturdayClasses", false),
+        schedulePresetsJson = s.optString("schedulePresetsJson", ""),
+        lessonNotificationConfigJson = s.optString("lessonNotificationConfigJson", "")
+    )
 }
 
 /**

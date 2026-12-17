@@ -73,7 +73,7 @@ internal object LatestReminderNotification {
         // 2件目以降が無音で差し替わり「通知が来ない」ように見えるため。
         // 同一ownerの再投稿（Alarm直接配信＋フォールバックWorkerの二重投稿など）は
         // onlyAlertOnce を維持（無ければ付ける）し、同じ通知で2回鳴らさない。
-        val storedOwner = preferences(appContext).getString(KEY_LATEST_OWNER, null)
+        val storedOwner = currentStoredOwner(appContext, manager)
         notification.flags = if (shouldClearOnlyAlertOnce(storedOwner, ownerKey)) {
             notification.flags and Notification.FLAG_ONLY_ALERT_ONCE.inv()
         } else {
@@ -112,7 +112,7 @@ internal object LatestReminderNotification {
         val appContext = context.applicationContext
         val manager = NotificationManagerCompat.from(appContext)
         if (originalTag == null) manager.cancel(originalId) else manager.cancel(originalTag, originalId)
-        val storedOwner = preferences(appContext).getString(KEY_LATEST_OWNER, null)
+        val storedOwner = currentStoredOwner(appContext, manager)
         if (latestOwnerMatches(storedOwner, ownerKey, matchOwnerPrefix)) {
             manager.cancel(TAG, ID)
             preferences(appContext).edit().remove(KEY_LATEST_OWNER).apply()
@@ -127,7 +127,9 @@ internal object LatestReminderNotification {
     fun cancelLatestReminderIf(context: Context, matches: (String) -> Boolean) {
         synchronized(lock) {
             val appContext = context.applicationContext
-            val storedOwner = preferences(appContext).getString(KEY_LATEST_OWNER, null) ?: return
+            val storedOwner = currentStoredOwner(
+                appContext, NotificationManagerCompat.from(appContext)
+            ) ?: return
             if (!matches(storedOwner)) return
             NotificationManagerCompat.from(appContext).cancel(TAG, ID)
             preferences(appContext).edit().remove(KEY_LATEST_OWNER).apply()
@@ -170,6 +172,31 @@ internal object LatestReminderNotification {
         }
     }
 
+    /**
+     * 保存済みownerを、固定 (tag, id) の通知が実際に表示中である場合だけ有効とする。
+     * setTimeoutAfter による自動消去やスワイプ消去ではownerが残るため、実在確認なしに
+     * 同一owner判定へ使うと、次回の新規表示まで onlyAlertOnce で無音になってしまう。
+     * 消えていることが確認できたownerはここで掃除する。実在確認自体に失敗した場合は
+     * 従来通り保存値を信頼する（同一ownerの二重投稿で再アラートさせないため）。
+     */
+    private fun currentStoredOwner(
+        appContext: Context,
+        manager: NotificationManagerCompat
+    ): String? {
+        val storedOwner = preferences(appContext).getString(KEY_LATEST_OWNER, null)
+        val effective = effectiveLatestOwner(storedOwner, latestNotificationActive(manager))
+        if (storedOwner != null && effective == null) {
+            preferences(appContext).edit().remove(KEY_LATEST_OWNER).apply()
+        }
+        return effective
+    }
+
+    /** 固定 (tag, id) の通知が表示中か。取得失敗時は null（不明）。 */
+    private fun latestNotificationActive(manager: NotificationManagerCompat): Boolean? =
+        runCatching {
+            manager.activeNotifications.any { it.tag == TAG && it.id == ID }
+        }.getOrNull()
+
     private fun preferences(context: Context) =
         context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 }
@@ -196,6 +223,14 @@ internal fun shouldCancelActiveReminder(
  */
 internal fun shouldClearOnlyAlertOnce(storedOwner: String?, ownerKey: String): Boolean =
     storedOwner != ownerKey
+
+/**
+ * 保存済みownerの有効値。固定通知が表示中でない（[latestActive] が false）ことが
+ * 確認できた場合は、timeout自動消去・スワイプ消去で残ったownerとして無効化する。
+ * 表示中（true）または実在確認失敗（null）の場合は保存値をそのまま使う。
+ */
+internal fun effectiveLatestOwner(storedOwner: String?, latestActive: Boolean?): String? =
+    if (latestActive == false) null else storedOwner
 
 internal fun latestOwnerMatches(storedOwner: String?, ownerKey: String, matchPrefix: Boolean): Boolean =
     storedOwner != null && if (matchPrefix) storedOwner.startsWith(ownerKey) else storedOwner == ownerKey
