@@ -330,4 +330,21 @@ class CloudSyncExecutionTest {
         )
         assertTrue(current.withoutIncompatibleSyncPayload().syncPayload != null)
     }
+
+    @Test
+    fun sameSyncContentIgnoresKeyOrderAndExportedAt() {
+        val local = JSONObject(
+            """{"version":20,"exportedAt":"2026-12-17","lessons":[{"id":1,"name":"数学"}]}"""
+        )
+        val remote = """{"lessons":[{"name":"数学","id":1}],"exportedAt":"2026-12-16","version":20}"""
+        assertTrue(isSameSyncContent(local, remote))
+    }
+
+    @Test
+    fun differentSyncContentIsNotSame() {
+        val local = JSONObject("""{"version":20,"lessons":[{"id":1,"name":"数学"}]}""")
+        val remote = """{"version":20,"lessons":[{"id":1,"name":"英語"}]}"""
+        assertFalse(isSameSyncContent(local, remote))
+        assertFalse(isSameSyncContent(local, "not json"))
+    }
 }

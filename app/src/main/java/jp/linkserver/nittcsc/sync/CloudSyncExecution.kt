@@ -214,3 +214,30 @@ internal fun chooseCloudSnapshot(
         CloudSnapshotChoice.LOCAL
     }
 }
+
+/**
+ * 同期内容の同一判定用に、キー順と揮発フィールド（exportedAt）を除いた正規形を作る。
+ * 取り込み直後の誤dirtyで同一内容を再アップロードし、相手端末と無限ピンポンするのを防ぐ。
+ */
+internal fun canonicalSyncPayload(payload: JSONObject): String {
+    val copy = JSONObject(payload.toString())
+    copy.remove("exportedAt")
+    return canonicalJsonValue(copy)
+}
+
+internal fun isSameSyncContent(localPayload: JSONObject, remotePayload: String): Boolean =
+    runCatching {
+        canonicalSyncPayload(localPayload) == canonicalSyncPayload(JSONObject(remotePayload))
+    }.getOrDefault(false)
+
+private fun canonicalJsonValue(value: Any?): String = when (value) {
+    null, JSONObject.NULL -> "null"
+    is JSONObject -> value.keys().asSequence().sorted().joinToString(",", "{", "}") { key ->
+        JSONObject.quote(key) + ":" + canonicalJsonValue(value.opt(key))
+    }
+    is org.json.JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { index ->
+        canonicalJsonValue(value.opt(index))
+    }
+    is String -> JSONObject.quote(value)
+    else -> value.toString()
+}

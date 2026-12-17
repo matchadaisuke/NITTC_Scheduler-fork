@@ -553,13 +553,8 @@ object CloudFileSyncManager {
                         "MEGA同期データの競合を解決できません: ${it.userMessage()}"
                     )
                 }
-                val applied = try {
-                    applyingRemote.set(true)
-                    captureSyncFailure {
-                        repository(appContext).applySyncPayload(mergedPayload)
-                    }
-                } finally {
-                    applyingRemote.set(false)
+                val applied = applyRemoteGuarded(appContext) {
+                    repository(appContext).applySyncPayload(mergedPayload)
                 }
                 if (applied.isFailure) {
                     return@withLock syncResult(
@@ -600,14 +595,9 @@ object CloudFileSyncManager {
             }
 
             if (shouldPull) {
-                val imported = try {
-                    applyingRemote.set(true)
-                    captureSyncFailure {
-                        repository(appContext)
-                            .importCloudSnapshot(remote.payload, remote.syncPayload)
-                    }
-                } finally {
-                    applyingRemote.set(false)
+                val imported = applyRemoteGuarded(appContext) {
+                    repository(appContext)
+                        .importCloudSnapshot(remote.payload, remote.syncPayload)
                 }
                 if (imported.isFailure) {
                     return@withLock syncResult(
@@ -677,6 +667,35 @@ object CloudFileSyncManager {
                         appContext,
                         CloudSyncDisposition.PERMANENT_FAILURE,
                         "同期データの作成に失敗しました: ${it.userMessage()}"
+                    )
+                }
+                if (remote != null && isSameSyncContent(payloads.first, remote.payload)) {
+                    // 内容がリモートと同一なら送らない。取り込み直後の誤dirtyや
+                    // マージ結果が同一の場合に再アップロードすると、相手端末が
+                    // プルして同じ理由で送り返す無限ピンポンになる。
+                    val (stateStored, changedDuringCheck) = synchronized(dirtyStateLock) {
+                        val latestDirtyAt = preferences.getLong(KEY_LOCAL_DIRTY_AT, 0L)
+                        val changed = latestDirtyAt != dirtyAt
+                        val editor = preferences.edit()
+                            .putLong(KEY_LAST_REMOTE_UPDATED_AT, remote.updatedAt)
+                        if (!changed) {
+                            editor
+                                .putBoolean(KEY_LOCAL_DIRTY, false)
+                                .putLong(KEY_LOCAL_DIRTY_AT, 0L)
+                        }
+                        editor.commit() to changed
+                    }
+                    if (!stateStored || changedDuringCheck) {
+                        return@withLock syncResult(
+                            appContext,
+                            CloudSyncDisposition.RETRY,
+                            "同期中に新しい変更を検出したため再同期します"
+                        )
+                    }
+                    return@withLock syncResult(
+                        appContext,
+                        CloudSyncDisposition.SUCCESS,
+                        "MEGA同期済み"
                     )
                 }
                 val updatedAt = maxOf(System.currentTimeMillis(), (remote?.updatedAt ?: 0L) + 1L)
@@ -800,6 +819,29 @@ object CloudFileSyncManager {
             }
             runtime = created
             created
+        }
+    }
+
+    /**
+     * リモート適用中のDB書き込みをローカル変更と誤認しないためのガード。
+     * InvalidationTracker の通知はコミット後に非同期配送されるため、適用直後に
+     * ガードを解くと遅れた通知がすり抜けて誤dirtyになる。保留中の通知を
+     * refreshVersionsAsync で排出してから解く。
+     */
+    private suspend fun <T> applyRemoteGuarded(
+        context: Context,
+        block: suspend () -> T
+    ): Result<T> {
+        applyingRemote.set(true)
+        try {
+            return captureSyncFailure { block() }
+        } finally {
+            runCatching {
+                AppDatabase.getInstance(context).invalidationTracker
+                    .refreshVersionsAsync()
+                    .get(2, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            applyingRemote.set(false)
         }
     }
 
