@@ -7,8 +7,8 @@ import org.junit.Test
 
 class UpdateTransferSnapshotTest {
     private val tag="v1.2.0-IntDev_rev10"
-    private val asset=GitHubAsset(42,"nittcsc_test.apk","https://github.com/Link2011-Act2/NITTC_Scheduler/releases/download/$tag/nittcsc_test.apk",1234,"sha256:"+"a".repeat(64))
-    private val candidate=UpdateCandidate(GitHubRelease(41,tag,url="https://github.com/Link2011-Act2/NITTC_Scheduler/releases/tag/$tag",assets=listOf(asset)))
+    private val asset=GitHubAsset(42,"nittcsc_test.apk","https://github.com/matchadaisuke/NITTC_Scheduler-fork/releases/download/$tag/nittcsc_test.apk",1234,"sha256:"+"a".repeat(64))
+    private val candidate=UpdateCandidate(GitHubRelease(41,tag,url="https://github.com/matchadaisuke/NITTC_Scheduler-fork/releases/tag/$tag",assets=listOf(asset)))
     @Test fun catalogSnapshotRoundTripsWithoutSerializingInstallAuthority() {
         val raw=UpdateTransferSnapshot.encode(candidate)
         assertEquals(candidate,UpdateTransferSnapshot.decode(raw))
