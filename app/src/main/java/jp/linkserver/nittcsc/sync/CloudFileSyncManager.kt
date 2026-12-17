@@ -826,7 +826,7 @@ object CloudFileSyncManager {
      * リモート適用中のDB書き込みをローカル変更と誤認しないためのガード。
      * InvalidationTracker の通知はコミット後に非同期配送されるため、適用直後に
      * ガードを解くと遅れた通知がすり抜けて誤dirtyになる。保留中の通知を
-     * refreshVersionsAsync で排出してから解く。
+     * refreshVersionsSync で排出してから解く。
      */
     private suspend fun <T> applyRemoteGuarded(
         context: Context,
@@ -836,11 +836,7 @@ object CloudFileSyncManager {
         try {
             return captureSyncFailure { block() }
         } finally {
-            runCatching {
-                AppDatabase.getInstance(context).invalidationTracker
-                    .refreshVersionsAsync()
-                    .get(2, java.util.concurrent.TimeUnit.SECONDS)
-            }
+            runCatching { AppDatabase.getInstance(context).invalidationTracker.refreshVersionsSync() }
             applyingRemote.set(false)
         }
     }
