@@ -1,5 +1,7 @@
 package jp.linkserver.nittcsc.sync
 
+import android.annotation.SuppressLint
+
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -828,6 +830,7 @@ object CloudFileSyncManager {
      * ガードを解くと遅れた通知がすり抜けて誤dirtyになる。保留中の通知を
      * refreshVersionsSync で排出してから解く。
      */
+    @SuppressLint("RestrictedApi") // 取り込み直後の誤dirty防止に保留中の無効化通知を排出する
     private suspend fun <T> applyRemoteGuarded(
         context: Context,
         block: suspend () -> T
