@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -312,8 +313,14 @@ internal fun LegacySettingsScreen(
             }.getOrDefault(false)
     }
     val lifecycleOwner = LocalLifecycleOwner.current
-    val settingsScrollState = rememberScrollState()
     var notificationPage by rememberSaveable { mutableStateOf<NotificationSettingsPage?>(null) }
+    var settingsCategory by rememberSaveable { mutableStateOf(SettingsDestination.OVERVIEW) }
+    // Legacy（M3）側はカテゴリ遷移アニメーションなしの即時切替が仕様。
+    // Expressive側のPyrite遷移とは挙動が異なるが、状態保存はrememberSaveableで行う。
+    // スクロール位置はカテゴリごとに分ける（別カテゴリの途中位置を引き継がない）。
+    val settingsScrollState = key(settingsCategory, timetableSettingsPage) {
+        rememberScrollState()
+    }
     var showImportConfirmDialog by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
     val currentVersionName = remember {
@@ -930,19 +937,28 @@ internal fun LegacySettingsScreen(
 
     val useExpressiveDesign = timetableSettingsPage == null &&
         LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE
+    BackHandler(timetableSettingsPage == null && settingsCategory != SettingsDestination.OVERVIEW) {
+        settingsCategory = SettingsDestination.OVERVIEW
+    }
     AppSettingsScaffold(
         title = stringResource(
             when (timetableSettingsPage) {
                 TimetableSettingsPage.LESSON -> R.string.settings_timetable_time_editor_title
                 TimetableSettingsPage.EXAM -> R.string.settings_exam_time_editor_title
-                else -> R.string.settings_title
+                else -> settingsCategoryTitleRes(settingsCategory)
             }
         ),
-        onBack = onBack,
+        onBack = {
+            if (timetableSettingsPage == null && settingsCategory != SettingsDestination.OVERVIEW) {
+                settingsCategory = SettingsDestination.OVERVIEW
+            } else {
+                onBack()
+            }
+        },
         scrollState = settingsScrollState,
         scrollEnabled = !isDraggingLunch && !isDraggingExamLunch
     ) {
-        if (timetableSettingsPage == null || timetableSettingsPage == TimetableSettingsPage.LESSON) {
+        if ((timetableSettingsPage == null && settingsCategory == SettingsDestination.TIMETABLE) || timetableSettingsPage == TimetableSettingsPage.LESSON) {
         // ── 時間割設定 ──────────────────────────────────────────
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (timetableSettingsPage == null) {
@@ -1187,7 +1203,7 @@ internal fun LegacySettingsScreen(
         }
         }
 
-        if (timetableSettingsPage == null || timetableSettingsPage == TimetableSettingsPage.EXAM) {
+        if ((timetableSettingsPage == null && settingsCategory == SettingsDestination.TIMETABLE) || timetableSettingsPage == TimetableSettingsPage.EXAM) {
         if (s?.enableExamTimetable == false && timetableSettingsPage == TimetableSettingsPage.EXAM) {
             AppSettingsGroup(standardContentPadding = PaddingValues(16.dp)) {
                 item("exam-timetable-disabled", contentPadding = PaddingValues(20.dp)) {
@@ -1431,6 +1447,15 @@ internal fun LegacySettingsScreen(
         }
 
         if (timetableSettingsPage == null) {
+        if (settingsCategory == SettingsDestination.OVERVIEW) {
+            SettingsCategoryList(
+                state = state,
+                lessonStartNotificationsEnabled = enabledLessonStartNotifications,
+                onOpenCategory = { settingsCategory = it },
+                onAbout = onAbout
+            )
+        }
+        if (settingsCategory == SettingsDestination.TIMETABLE) {
         CustomizationScheduleSettingsContent(
             settings = s,
             onToggleSaturdayClasses = onToggleSaturdayClasses,
@@ -1439,6 +1464,8 @@ internal fun LegacySettingsScreen(
             onDeleteSchedulePreset = onDeleteSchedulePreset,
             onUpdateSchedulePresetCalendarRule = onUpdateSchedulePresetCalendarRule
         )
+        }
+        if (settingsCategory == SettingsDestination.NOTIFICATIONS) {
         // ── 通知設定（種類ごとの個別ページ）──────────────────────
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             NotificationSettingsList(
@@ -1448,6 +1475,22 @@ internal fun LegacySettingsScreen(
             )
         }
 
+        }
+        if (settingsCategory == SettingsDestination.CALENDAR_AUTOMATION) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CalendarDayOverrideSettingsContent(legacy = true)
+            AppSettingsGroup {
+                item("calendar-automation-preset-link") {
+                    SettingsNavigationCard(
+                        title = stringResource(R.string.settings_calendar_automation_preset_link),
+                        description = stringResource(R.string.settings_calendar_automation_preset_link_summary),
+                        onClick = { settingsCategory = SettingsDestination.TIMETABLE }
+                    )
+                }
+            }
+        }
+        }
+        if (settingsCategory == SettingsDestination.DISPLAY) {
         // ── 表示設定 ──────────────────────────────────────────
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AppSettingsCategory(title = stringResource(R.string.section_display_settings))
@@ -1540,6 +1583,8 @@ internal fun LegacySettingsScreen(
             }
         }
 
+        }
+        if (settingsCategory == SettingsDestination.DATA) {
         // ── カレンダー連携 ──────────────────────────────────────────
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AppSettingsCategory(title = stringResource(R.string.section_task_plan_settings))
@@ -1591,40 +1636,22 @@ internal fun LegacySettingsScreen(
                         }
                     }
                 }
-                item("label_clear_app_calendar_events", contentPadding = PaddingValues(20.dp)) {
-                    Column(
-                        modifier = if (useExpressiveDesign) Modifier else Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 16.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                clearLessonCalendarEvents = true
-                                clearDeadlineCalendarEvents = true
-                                clearReminderCalendarEvents = true
-                                showClearAppCalendarEventsDialog = true
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(stringResource(R.string.label_clear_app_calendar_events))
-                        }
-                    }
-                }
-
             }
-            // Issue #4: カレンダーから登校日・休日を自動判定
-            CalendarDayOverrideSettingsContent(legacy = true)
         }
 
+        }
+        if (settingsCategory == SettingsDestination.DISPLAY) {
         // ── ナビゲーション設定 ──────────────────────────────────────────
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AppSettingsCategory(title = stringResource(R.string.section_navigation_settings))
 
             AppSettingsGroup {
-                item("label_show_sync_button") {
+                item("label_use_hamburger_navigation") {
                     LegacySettingsSwitchRow(
-                        title = stringResource(R.string.label_show_sync_button),
-                        description = stringResource(R.string.desc_show_sync_button),
-                        checked = state.settings?.showSyncButton ?: false,
-                        onCheckedChange = onToggleShowSyncButton
+                        title = stringResource(R.string.label_use_hamburger_navigation),
+                        description = stringResource(R.string.desc_use_hamburger_navigation),
+                        checked = enabledDrawerNavigation,
+                        onCheckedChange = onToggleDrawerNavigation
                     )
                 }
                 item("label_unify_task_plan_view") {
@@ -1639,19 +1666,13 @@ internal fun LegacySettingsScreen(
             }
         }
 
+        }
+        if (settingsCategory == SettingsDestination.EXPERIMENTAL) {
         // ── 実験的機能 ──────────────────────────────────────────
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AppSettingsCategory(title = stringResource(R.string.section_experimental))
 
             AppSettingsGroup {
-                item("label_use_hamburger_navigation") {
-                    LegacySettingsSwitchRow(
-                        title = stringResource(R.string.label_use_hamburger_navigation),
-                        description = stringResource(R.string.desc_use_hamburger_navigation),
-                        checked = enabledDrawerNavigation,
-                        onCheckedChange = onToggleDrawerNavigation
-                    )
-                }
                 item("label_advanced_time_settings_ui") {
                     LegacySettingsSwitchRow(
                         title = stringResource(R.string.label_advanced_time_settings_ui),
@@ -1758,10 +1779,19 @@ internal fun LegacySettingsScreen(
             }
         }
 
+        }
+        if (settingsCategory == SettingsDestination.SYNC) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AppSettingsCategory(title = stringResource(R.string.settings_sync_category))
-            CloudFileSyncSettingsContent()
             AppSettingsGroup {
+                item("label_show_sync_button") {
+                    LegacySettingsSwitchRow(
+                        title = stringResource(R.string.label_show_sync_button),
+                        description = stringResource(R.string.desc_show_sync_button),
+                        checked = state.settings?.showSyncButton ?: false,
+                        onCheckedChange = onToggleShowSyncButton
+                    )
+                }
                 item("suppress_nearby_automatic_prompts") {
                     SettingsSwitchRow(
                         title = stringResource(R.string.settings_suppress_nearby_prompts_title),
@@ -1778,8 +1808,11 @@ internal fun LegacySettingsScreen(
                     )
                 }
             }
+            CloudFileSyncSettingsContent()
         }
 
+        }
+        if (settingsCategory == SettingsDestination.DATA) {
         // ── 設定データの移行 ───────────────────────────────────────
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AppSettingsCategory(title = stringResource(R.string.section_data_transfer))
@@ -1837,28 +1870,46 @@ internal fun LegacySettingsScreen(
                         ) {
                             Text(stringResource(R.string.btn_export_json))
                         }
-                        OutlinedButton(
-                            onClick = {
-                                importJsonLauncher.launch(arrayOf("application/json", "text/plain"))
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(R.string.btn_import_json))
-                        }
                     }
                 }
 
             }
         }
 
-        // ── このアプリについて ──────────────────────────────────────
+        }
+        if (settingsCategory == SettingsDestination.DATA) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppSettingsCategory(title = stringResource(R.string.about_section_title))
-            SettingsNavigationCard(
-                title = stringResource(R.string.about_section_title),
-                description = stringResource(R.string.about_section_help),
-                onClick = onAbout
-            )
+            AppSettingsCategory(title = stringResource(R.string.settings_danger_zone))
+            AppSettingsGroup {
+                item("label_clear_app_calendar_events", contentPadding = PaddingValues(20.dp)) {
+                    Column(
+                        modifier = if (useExpressiveDesign) Modifier else Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 16.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                clearLessonCalendarEvents = true
+                                clearDeadlineCalendarEvents = true
+                                clearReminderCalendarEvents = true
+                                showClearAppCalendarEventsDialog = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.label_clear_app_calendar_events))
+                        }
+                    }
+                }
+
+                item("btn_import_json") {
+                    AppSettingsNavigationItem(
+                        title = stringResource(R.string.btn_import_json),
+                        summary = stringResource(R.string.desc_data_transfer),
+                        onClick = {
+                            importJsonLauncher.launch(arrayOf("application/json", "text/plain"))
+                        }
+                    )
+                }
+            }
+        }
         }
         }
     }

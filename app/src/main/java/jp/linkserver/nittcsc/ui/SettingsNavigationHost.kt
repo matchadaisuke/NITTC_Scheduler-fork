@@ -9,10 +9,34 @@ import androidx.compose.ui.platform.testTag
 import jp.linkserver.pyrite.screen.PyriteNavigationDirection
 import jp.linkserver.pyrite.screen.PyriteScreenTransition
 
-internal enum class SettingsDestination { OVERVIEW, LESSON, EXAM, SPECIAL, LESSON_NOTIFICATIONS }
+internal enum class SettingsDestination {
+    OVERVIEW,
+    TIMETABLE, NOTIFICATIONS, CALENDAR_AUTOMATION, SYNC, DISPLAY, DATA, EXPERIMENTAL,
+    LESSON, EXAM, SPECIAL, LESSON_NOTIFICATIONS
+}
+
+/** 階層の深さ。トップ=0、カテゴリ=1、カテゴリ内の詳細=2。 */
+internal fun settingsDestinationDepth(destination: SettingsDestination): Int = when (destination) {
+    SettingsDestination.OVERVIEW -> 0
+    SettingsDestination.TIMETABLE, SettingsDestination.NOTIFICATIONS,
+    SettingsDestination.CALENDAR_AUTOMATION, SettingsDestination.SYNC,
+    SettingsDestination.DISPLAY, SettingsDestination.DATA,
+    SettingsDestination.EXPERIMENTAL -> 1
+    SettingsDestination.LESSON, SettingsDestination.EXAM,
+    SettingsDestination.SPECIAL, SettingsDestination.LESSON_NOTIFICATIONS -> 2
+}
+
+/** 戻る先。カテゴリはトップへ、詳細は親カテゴリへ戻る。 */
+internal fun settingsDestinationParent(destination: SettingsDestination): SettingsDestination =
+    when (destination) {
+        SettingsDestination.LESSON, SettingsDestination.EXAM, SettingsDestination.SPECIAL ->
+            SettingsDestination.TIMETABLE
+        SettingsDestination.LESSON_NOTIFICATIONS -> SettingsDestination.NOTIFICATIONS
+        else -> SettingsDestination.OVERVIEW
+    }
 
 internal fun settingsNavigationDirection(initial: SettingsDestination, target: SettingsDestination): PyriteNavigationDirection =
-    if (initial != SettingsDestination.OVERVIEW && target == SettingsDestination.OVERVIEW)
+    if (settingsDestinationDepth(target) < settingsDestinationDepth(initial))
         PyriteNavigationDirection.Backward else PyriteNavigationDirection.Forward
 
 /** 設定内のモーション・クリッピング・画面別の保存領域はPyriteに委ねる。 */
@@ -36,7 +60,7 @@ internal fun SettingsNavigationHost(
         }
     }
     BackHandler(destination != SettingsDestination.OVERVIEW || !settled || navigationRequested) {
-        navigate(SettingsDestination.OVERVIEW)
+        navigate(settingsDestinationParent(destination))
     }
     PyriteScreenTransition(
         targetState = destination,

@@ -106,6 +106,7 @@ class SettingsScreenDesignTest(
         composeRule.onNodeWithContentDescription(label(R.string.cd_back))
             .assertHasClickAction().assertTouchHeightIsEqualTo(48.dp)
         capture("top")
+        openCategory(label, R.string.settings_category_timetable)
         if (mode == UiDesignMode.MATERIAL_3_EXPRESSIVE) {
             composeRule.onNodeWithText(label(R.string.section_timetable_settings)).assertHasNoClickAction()
             val lessonTitle = label(R.string.settings_timetable_time_editor_title)
@@ -130,6 +131,9 @@ class SettingsScreenDesignTest(
                 .performScrollTo().performClick()
             capture("collapsed")
         }
+        // 時間割カテゴリからトップへ戻り、表示カテゴリを開く。
+        composeRule.onNodeWithContentDescription(label(R.string.cd_back)).performClick()
+        openCategory(label, R.string.settings_category_display)
         composeRule.onNodeWithText(label(R.string.label_show_current_time_marker)).performScrollTo()
         if (mode == UiDesignMode.MATERIAL_3_EXPRESSIVE) {
             composeRule.onNodeWithText(label(R.string.label_show_current_time_marker))
@@ -140,6 +144,8 @@ class SettingsScreenDesignTest(
         composeRule.onNodeWithText(label(R.string.label_ui_design)).performScrollTo().performClick()
         composeRule.onNodeWithText(label(R.string.dialog_ui_design_title)).assertIsDisplayed()
         composeRule.onNodeWithText(label(R.string.btn_close)).performClick()
+        composeRule.onNodeWithContentDescription(label(R.string.cd_back)).performClick()
+        openCategory(label, R.string.settings_category_data)
         composeRule.onNodeWithText(label(R.string.btn_export_json)).performScrollTo().assertHasClickAction()
         val export = composeRule.onNodeWithText(label(R.string.btn_export_json)).fetchSemanticsNode().boundsInRoot
         val import = composeRule.onNodeWithText(label(R.string.btn_import_json)).assertHasClickAction().fetchSemanticsNode().boundsInRoot
@@ -147,7 +153,14 @@ class SettingsScreenDesignTest(
         assertEquals(export.top, import.top, 1f)
         org.junit.Assert.assertTrue(export.right < import.left)
         composeRule.onNodeWithContentDescription(label(R.string.cd_back)).performClick()
+        composeRule.runOnIdle { assertEquals(0, backCount) }
+        composeRule.onNodeWithContentDescription(label(R.string.cd_back)).performClick()
         composeRule.runOnIdle { assertEquals(1, backCount) }
+    }
+
+    /** 設定トップのカテゴリカードを開く（階層化後の前提）。 */
+    private fun openCategory(label: (Int) -> String, titleRes: Int) {
+        composeRule.onNodeWithText(label(titleRes)).performScrollTo().performClick()
     }
 
     private fun capture(state: String) {
@@ -198,7 +211,8 @@ class SettingsScreenDesignTest(
             }
         }
 
-        // オフのまま左側から詳細へ進み、ツールバーの戻るで一覧へ戻る。
+        // 通知カテゴリを開いてから、オフのまま左側から詳細へ進み、ツールバーの戻るで一覧へ戻る。
+        openCategory(context::getString, R.string.notification_settings_title)
         composeRule.onNodeWithText(title).performScrollTo().performClick()
         composeRule.onNodeWithText(context.getString(R.string.section_notification_settings)).assertDoesNotExist()
         if (mode == UiDesignMode.MATERIAL_3_EXPRESSIVE) {

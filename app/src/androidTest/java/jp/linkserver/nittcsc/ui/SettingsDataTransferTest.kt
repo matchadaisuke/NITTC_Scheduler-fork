@@ -66,6 +66,14 @@ class SettingsDataTransferTest {
         try {
             for (design in UiDesignMode.entries) {
                 compose.runOnIdle { mode = design; shared = null; imported = null }
+                // 階層化後: エクスポートはデータカテゴリ内。未表示ならカテゴリを開く
+                // （デザイン切替でカテゴリ位置が保持される場合もある）。
+                if (compose.onAllNodesWithText(context.getString(R.string.btn_export_json))
+                        .fetchSemanticsNodes().isEmpty()
+                ) {
+                    compose.onNodeWithText(context.getString(R.string.settings_category_data))
+                        .performScrollTo().performClick()
+                }
                 compose.onNodeWithText(context.getString(R.string.btn_export_json)).performScrollTo().performClick()
                 compose.waitUntil(10_000) { shared != null }
                 val intent = checkNotNull(shared)
@@ -76,7 +84,7 @@ class SettingsDataTransferTest {
                 val exported = intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)!!
                 assertEquals(json, context.contentResolver.openInputStream(exported)!!.bufferedReader().use { it.readText() })
                 assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
-                compose.onNodeWithText(context.getString(R.string.btn_import_json)).performClick()
+                compose.onNodeWithText(context.getString(R.string.btn_import_json)).performScrollTo().performClick()
                 compose.onNodeWithText(context.getString(R.string.dialog_import_confirm_title)).assertIsDisplayed()
                 assertNull(imported)
                 assertArrayEquals(arrayOf("application/json", "text/plain"), selectedTypes)

@@ -72,7 +72,9 @@ internal fun CustomizationScheduleSettingsContent(
     onSaveSchedulePreset: (String) -> Unit,
     onApplySchedulePreset: (String) -> Unit,
     onDeleteSchedulePreset: (String) -> Unit,
-    onUpdateSchedulePresetCalendarRule: (String, String, Boolean) -> Unit = { _, _, _ -> }
+    onUpdateSchedulePresetCalendarRule: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    // 権限許可は「カレンダー自動化」カテゴリに集約するため、通常はここに出さない。
+    showCalendarPermissionButton: Boolean = false
 ) {
     settings ?: return
     val presets = settings.schedulePresets()
@@ -176,11 +178,15 @@ internal fun CustomizationScheduleSettingsContent(
             }
             if (presets.isNotEmpty() && !hasCalendarPermission) {
                 Text(
-                    stringResource(R.string.schedule_preset_calendar_permission_missing),
+                    stringResource(
+                        if (showCalendarPermissionButton)
+                            R.string.schedule_preset_calendar_permission_missing
+                        else R.string.schedule_preset_calendar_permission_missing_elsewhere
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
-                OutlinedButton(
+                if (showCalendarPermissionButton) OutlinedButton(
                     onClick = {
                         calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
                     }
