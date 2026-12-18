@@ -99,7 +99,9 @@ internal enum class CloudSnapshotChoice {
 }
 
 internal const val CLOUD_ENVELOPE_SCHEMA = "nittc-scheduler-cloud-sync"
-internal const val CURRENT_CLOUD_ENVELOPE_VERSION = 3
+// 3 -> 4: 同期カテゴリ無効化でスナップショットのキーが省略され得るため。
+// 旧版はキー欠落を削除として取り込むので、旧版には読ませず同期を止める（安全側）。
+internal const val CURRENT_CLOUD_ENVELOPE_VERSION = 4
 
 internal data class CloudRemoteSnapshot(
     val updatedAt: Long,
@@ -148,7 +150,7 @@ internal fun parseCloudRemote(text: String): CloudRemoteSnapshot? = runCatching 
         val syncPayload = root.optJSONObject("syncPayload")
         val commitId = root.optString("commitId", "").takeIf { it.isNotBlank() }
         if (version > CURRENT_CLOUD_ENVELOPE_VERSION) return@runCatching null
-        if (version >= CURRENT_CLOUD_ENVELOPE_VERSION) {
+        if (version >= 3) {
             if (
                 commitId == null ||
                 syncPayload == null ||
@@ -240,4 +242,57 @@ private fun canonicalJsonValue(value: Any?): String = when (value) {
     }
     is String -> JSONObject.quote(value)
     else -> value.toString()
+}
+
+/**
+ * この端末で無効化したカテゴリについて、クラウド上の相手データをそのまま引き継ぐ。
+ * 無効化は「送らない・受け取らない」であり、相手のクラウドコピーを消す操作ではない。
+ * [disabledDatasetKeys] はカテゴリの datasetKeys（lessons / examTimetables 等）。
+ */
+internal fun carryForwardDisabledDatasets(
+    localPayload: JSONObject,
+    localSyncPayload: JSONObject,
+    remotePayload: String,
+    remoteSyncPayload: JSONObject?,
+    disabledDatasetKeys: Set<String>,
+) {
+    if (disabledDatasetKeys.isEmpty()) return
+    val remoteSnapshot = runCatching { JSONObject(remotePayload) }.getOrNull() ?: return
+
+    fun copySnapshotKey(key: String) {
+        if (remoteSnapshot.has(key) && !remoteSnapshot.isNull(key)) {
+            localPayload.put(key, remoteSnapshot.opt(key))
+        }
+    }
+    fun copySyncKey(key: String) {
+        val remoteSync = remoteSyncPayload ?: return
+        if (remoteSync.has(key) && !remoteSync.isNull(key)) {
+            localSyncPayload.put(key, remoteSync.opt(key))
+            val remoteMeta = remoteSync.optJSONObject("metadata")?.optJSONObject(key)
+            val localMeta = localSyncPayload.optJSONObject("metadata")
+            if (remoteMeta != null && localMeta != null) {
+                localMeta.put(key, JSONObject(remoteMeta.toString()))
+            }
+        }
+    }
+
+    for (key in disabledDatasetKeys) {
+        when (key) {
+            "lessons" -> {
+                copySnapshotKey("lessons")
+                remoteSyncPayload?.keys()?.asSequence()
+                    ?.filter { it.startsWith("lessons/") }
+                    ?.forEach(::copySyncKey)
+            }
+            "examTimetables" -> {
+                copySnapshotKey("examDaySchedules")
+                copySnapshotKey("examLessons")
+                copySyncKey("examTimetables")
+            }
+            else -> {
+                copySnapshotKey(key)
+                copySyncKey(key)
+            }
+        }
+    }
 }

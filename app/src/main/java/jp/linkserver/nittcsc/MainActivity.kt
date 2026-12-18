@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: SchedulerViewModel by viewModels {
         val database = AppDatabase.getInstance(this)
-        val repository = SchedulerRepository(database, UiDesignPreferences(this))
+        val repository = SchedulerRepository(database, UiDesignPreferences(this), applicationContext)
         val syncManager = LocalSyncManager(this, repository, database)
         val nearbySyncManager = NearbySyncManager(this, repository)
         SchedulerViewModelFactory(

@@ -6,6 +6,8 @@ import jp.linkserver.nittcsc.logic.PeriodLabelStyle
 import jp.linkserver.nittcsc.logic.TimetableTerm
 import jp.linkserver.nittcsc.logic.importedExamTimetableEnabled
 import jp.linkserver.nittcsc.logic.academicYearForDate
+import jp.linkserver.nittcsc.sync.SyncCategory
+import jp.linkserver.nittcsc.sync.SyncCategoryPreferences
 import java.time.DayOfWeek
 import java.time.LocalDate
 
@@ -17,7 +19,9 @@ internal class SchedulerDataTransfer(
 
     private companion object {
         // 時程プリセットへの calendarPattern / isCalendarDefault 追加に伴い 19 -> 20。
-        // 旧版(<=19)の読み込みは importAllData がそのまま受け付ける（欠落キーは既定値）。
+        // calendarAutomation は任意の追加キーで、旧版は未知キーとして無視できる。
+        // export version を上げると旧版が MEGA スナップショット自体を読めなくなるため
+        // 20 のまま据え置く（同期形式の互換性は SKTTP プロトコル版数で担保する）。
         const val CURRENT_EXPORT_VERSION = 20
         const val MIN_SUPPORTED_IMPORT_VERSION = 1
         const val DATASET_TASKS = SchedulerRepository.DATASET_TASKS
@@ -29,10 +33,41 @@ internal class SchedulerDataTransfer(
         const val DATASET_CHANGED_LESSONS = SchedulerRepository.DATASET_CHANGED_LESSONS
         const val DATASET_LESSON_NOTES = SchedulerRepository.DATASET_LESSON_NOTES
         const val DATASET_EXAM_TIMETABLES = SchedulerRepository.DATASET_EXAM_TIMETABLES
+        const val DATASET_CALENDAR_AUTOMATION = SchedulerRepository.DATASET_CALENDAR_AUTOMATION
+        const val DATASET_SETTINGS = SchedulerRepository.DATASET_SETTINGS
+        const val DATASET_NOTIFICATION_EXCLUSIONS =
+            SchedulerRepository.DATASET_NOTIFICATION_EXCLUSIONS
         val SYNC_DATASET_KEYS = SchedulerRepository.SYNC_DATASET_KEYS
     }
 
-    suspend fun exportAllData(): String {
+    /** 同期対象として有効なデータセットか（端末ローカルのカテゴリ選択）。 */
+    private fun isDatasetEnabled(datasetKey: String): Boolean {
+        val context = repository.appContext ?: return true
+        return SyncCategoryPreferences.isDatasetEnabled(context, datasetKey)
+    }
+
+    /** 無効化されたカテゴリのデータセットをペイロードから取り除く（キー欠落＝触らない）。 */
+    private fun removeDisabledDatasets(root: org.json.JSONObject, snapshotKeys: Boolean) {
+        val context = repository.appContext ?: return
+        val metadata = root.optJSONObject("metadata")
+        for (category in SyncCategory.entries) {
+            if (SyncCategoryPreferences.isEnabled(context, category)) continue
+            for (key in category.datasetKeys) {
+                if (key == DATASET_LESSONS) {
+                    root.lessonPartitionKeys().forEach { root.remove(it); metadata?.remove(it) }
+                    root.remove("lessons")
+                } else if (key == DATASET_EXAM_TIMETABLES && snapshotKeys) {
+                    root.remove("examDaySchedules")
+                    root.remove("examLessons")
+                } else {
+                    root.remove(key)
+                }
+                metadata?.remove(key)
+            }
+        }
+    }
+
+    suspend fun exportAllData(forSync: Boolean = false): String {
         val settings = dao.getSettings()
         val lessons = dao.getLessonsOnce()
         val longBreaks = dao.getLongBreaksOnce()
@@ -52,7 +87,9 @@ internal class SchedulerDataTransfer(
         root.put("schema", "nittc-scheduler")
 
         if (settings != null) {
-            root.put("settings", exportedSettingsJson(settings))
+            val settingsJson = exportedSettingsJson(settings)
+            if (forSync) removeDeviceLocalSettings(settingsJson)
+            root.put("settings", settingsJson)
         }
 
         root.put("lessons", org.json.JSONArray().also { arr ->
@@ -198,6 +235,10 @@ internal class SchedulerDataTransfer(
             }
         })
 
+        // カレンダー判定結果。同一内容判定（アップロード要否）に含めるため
+        // スナップショット側にも載せる。受信側は鮮度・発行元チェックを通す。
+        calendarAutomationExportJson()?.let { root.put(DATASET_CALENDAR_AUTOMATION, it) }
+
         root.put("lessonNotificationExclusions", org.json.JSONArray().also { arr ->
             lessonNotificationExclusions.forEach { exclusion ->
                 arr.put(org.json.JSONObject().also { obj ->
@@ -209,10 +250,17 @@ internal class SchedulerDataTransfer(
             }
         })
 
+        // 同期用スナップショットでは無効化データセットを送らない。
+        // バックアップ用途（forSync=false）は全データを保持する。
+        if (forSync) removeDisabledDatasets(root, snapshotKeys = true)
         return root.toString(2)
     }
 
-    suspend fun exportSyncPayload(): org.json.JSONObject {
+    /**
+     * [includeSettings] は MEGA 同期専用。ローカル/Nearby 同期は設定を移行しない
+     * 境界（AGENTS.md）を守るため、既定では settings データセットを含めない。
+     */
+    suspend fun exportSyncPayload(includeSettings: Boolean = false): org.json.JSONObject {
         val settings = dao.getSettings()
         val lessons = dao.getLessonsOnce()
         val lessonGroups = lessons.groupBy {
@@ -227,7 +275,6 @@ internal class SchedulerDataTransfer(
         val examDaySchedules = dao.getExamDaySchedulesOnce()
         val examLessons = dao.getExamLessonsOnce()
         val profile = dao.getSyncProfile()
-        val now = System.currentTimeMillis()
         val datasetMetaByKey = dao.getAllSyncDatasetMeta().associateBy { it.datasetKey }
         val lessonPartitionKeys = (
             lessonGroups.keys + datasetMetaByKey.keys.filter { lessonSyncPartition(it) != null }
@@ -247,7 +294,9 @@ internal class SchedulerDataTransfer(
         (SYNC_DATASET_KEYS.filter { it != DATASET_LESSONS } + lessonPartitionKeys).forEach { key ->
             val datasetMeta = datasetMetaByKey[key]
             meta.put(key, org.json.JSONObject().also { m ->
-                m.put("updatedAt", datasetMeta?.lastUpdatedAt?.takeIf { it > 0L } ?: now)
+                // メタ欠落は最古(0)として扱う。export時刻を付けると初期状態の
+                // 端末が「今編集した」ことになり相手の本物の編集に勝ってしまう。
+                m.put("updatedAt", datasetMeta?.lastUpdatedAt?.takeIf { it > 0L } ?: 0L)
                 m.put("updatedByDeviceId", datasetMeta?.lastUpdatedByDeviceId ?: (profile?.deviceId ?: ""))
             })
         }
@@ -399,7 +448,121 @@ internal class SchedulerDataTransfer(
             })
         })
 
+        // 設定もデータセットとして運ぶ（MEGAマージ経路で古い設定が巻き戻る防止）。
+        // 変更検知は内容ハッシュで行い、変わった場合のみメタ時刻を進める。
+        if (includeSettings && settings != null) {
+            // 端末固有項目は同期データセットに含めない。含めると受信側で保持した
+            // 自端末値との差分を「自分の設定変更」と誤認してメタ時刻が進んでしまう。
+            val settingsJson = exportedSettingsJson(settings).also(::removeDeviceLocalSettings)
+            root.put(DATASET_SETTINGS, settingsJson)
+            touchMetaIfContentChanged(DATASET_SETTINGS, settingsJson.toString(), meta)
+        }
+        val exclusionsJson = org.json.JSONArray().also { arr ->
+            dao.getLessonNotificationExclusionsOnce().forEach { exclusion ->
+                arr.put(org.json.JSONObject().also { obj ->
+                    obj.put("subject", exclusion.subject)
+                    if (exclusion.teacher != null) obj.put("teacher", exclusion.teacher)
+                    obj.put("matchTeacher", exclusion.matchTeacher)
+                    obj.put("createdAt", exclusion.createdAt)
+                })
+            }
+        }
+        root.put(DATASET_NOTIFICATION_EXCLUSIONS, exclusionsJson)
+        touchMetaIfContentChanged(
+            DATASET_NOTIFICATION_EXCLUSIONS, exclusionsJson.toString(), meta
+        )
+
+        root.put(
+            DATASET_CALENDAR_AUTOMATION,
+            calendarAutomationExportJson() ?: org.json.JSONObject()
+        )
+
+        if (!includeSettings) {
+            root.remove(DATASET_SETTINGS)
+            meta.remove(DATASET_SETTINGS)
+        }
+        removeDisabledDatasets(root, snapshotKeys = false)
+        // 無効化で省略したデータセットを明示する（キー欠落＝削除ではないことの
+        // 表明。受信側はこれで自分の選択を変更してはならない）。
+        repository.appContext?.let { context ->
+            val excluded = SyncCategory.entries
+                .filter { !SyncCategoryPreferences.isEnabled(context, it) }
+                .flatMap { it.datasetKeys }
+            if (excluded.isNotEmpty()) {
+                root.put("excludedDatasets", org.json.JSONArray(excluded))
+            }
+        }
         return root
+    }
+
+    /**
+     * この端末が発行するカレンダー判定結果。未発行なら null。
+     * 発行元IDは同期プロフィールの deviceId で上書きする（受信側の自己判定用）。
+     */
+    private suspend fun calendarAutomationExportJson(): org.json.JSONObject? {
+        val context = repository.appContext ?: return null
+        val issued = CalendarAutomationSyncStore.localIssued(context)
+        if (issued != null && issued.hasContent) {
+            val deviceId = dao.getSyncProfile()?.deviceId.orEmpty()
+            return CalendarAutomationSyncStore.encode(
+                issued.copy(sourceDeviceId = deviceId.ifBlank { issued.sourceDeviceId })
+            )
+        }
+        // 自端末で発行していない場合は受信済み判定を発行元そのままで中継する。
+        // 対称同期（Nearby検証等）で両端末の内容を一致させるためで、
+        // 自端末の判定として再発行するわけではない（generatedAtも進めない）。
+        val received = CalendarAutomationSyncStore.remoteReceived(context) ?: return null
+        if (!received.hasContent) return null
+        return CalendarAutomationSyncStore.encode(received)
+    }
+
+    /**
+     * 設定・通知除外のように書き込み箇所が分散するデータセットの変更検知。
+     * 前回export時の内容ハッシュと比較し、変わっていればメタ時刻を進める。
+     * 初回はハッシュを記録するだけで時刻は進めない（初期状態が勝たないため）。
+     */
+    private fun recordDatasetContentHash(datasetKey: String, content: String) {
+        val context = repository.appContext ?: return
+        context.getSharedPreferences("sync_dataset_hashes", android.content.Context.MODE_PRIVATE)
+            .edit().putString(datasetKey, content.hashCode().toString()).apply()
+    }
+
+    private suspend fun touchMetaIfContentChanged(
+        datasetKey: String,
+        content: String,
+        meta: org.json.JSONObject,
+    ) {
+        val context = repository.appContext ?: return
+        val prefs = context.getSharedPreferences("sync_dataset_hashes", android.content.Context.MODE_PRIVATE)
+        val hash = content.hashCode().toString()
+        val previous = prefs.getString(datasetKey, null)
+        if (previous == hash) return
+        prefs.edit().putString(datasetKey, hash).apply()
+        if (previous == null) return
+        repository.touchSyncDatasetMeta(datasetKey)
+        val updatedAt = dao.getAllSyncDatasetMeta()
+            .firstOrNull { it.datasetKey == datasetKey }?.lastUpdatedAt ?: 0L
+        meta.put(datasetKey, org.json.JSONObject().also { m ->
+            m.put("updatedAt", updatedAt)
+            m.put("updatedByDeviceId", dao.getSyncProfile()?.deviceId ?: "")
+        })
+    }
+
+    /** 同期では運ばない端末固有の設定項目を取り除く。 */
+    private fun removeDeviceLocalSettings(settingsJson: org.json.JSONObject) {
+        settingsJson.remove("addTasksToCalendar")
+        settingsJson.remove("syncLessonsToCalendar")
+        settingsJson.remove("lessonCalendarSyncStart")
+        settingsJson.remove("lessonCalendarSyncEnd")
+    }
+
+    /** 受信したカレンダー判定結果を端末ローカルへ保存する（再発行しない）。 */
+    private suspend fun applyCalendarAutomation(obj: org.json.JSONObject?) {
+        val context = repository.appContext ?: return
+        if (obj == null || obj.length() == 0) return
+        val incoming = CalendarAutomationSyncStore.decode(obj)
+        val ownDeviceId = dao.getSyncProfile()?.deviceId.orEmpty()
+        CalendarAutomationSyncStore.saveRemoteReceived(context, incoming, ownDeviceId)
     }
 
     /**
@@ -414,13 +577,31 @@ internal class SchedulerDataTransfer(
      * 空になった内容が他端末へ伝播しないようにする（呼び出し側は隔離件数を
      * 見て、保持した内容を再アップロードしてリモートを回復させる）。
      */
-    suspend fun applySyncPayload(payload: org.json.JSONObject): Int = db.withTransaction {
-        requireCurrentSyncProtocol(payload)
+    suspend fun applySyncPayload(
+        rawPayload: org.json.JSONObject,
+        acceptSettings: Boolean = false,
+    ): Int = db.withTransaction {
+        requireCurrentSyncProtocol(rawPayload)
+        // 受信側で無効化したデータセットは取り込まない。
+        // settings は MEGA 経路（acceptSettings=true）でのみ受け取る。
+        val payload = org.json.JSONObject(rawPayload.toString()).also {
+            if (!acceptSettings) {
+                it.remove(DATASET_SETTINGS)
+                it.optJSONObject("metadata")?.remove(DATASET_SETTINGS)
+            }
+            removeDisabledDatasets(it, snapshotKeys = false)
+        }
         val settings = dao.getSettings()
-        require(
-            payload.optString(SECOND_TERM_START_SYNC_KEY) ==
-                "${settings?.secondTermStartMonth ?: 10}-${settings?.secondTermStartDay ?: 1}"
-        ) { "後期開始日の設定が端末間で異なります。両方の端末で同じ日付を設定してください。" }
+        // 時間割パーティションを受け取らない場合（無効化・送信側省略）と、
+        // settings 自体を受け取る場合は後期開始日の事前一致を要求しない。
+        if (payload.lessonPartitionKeys().isNotEmpty() &&
+            !payload.has(DATASET_SETTINGS)
+        ) {
+            require(
+                payload.optString(SECOND_TERM_START_SYNC_KEY) ==
+                    "${settings?.secondTermStartMonth ?: 10}-${settings?.secondTermStartDay ?: 1}"
+            ) { "後期開始日の設定が端末間で異なります。両方の端末で同じ日付を設定してください。" }
+        }
         val touchedDatasets = mutableSetOf<String>()
 
         var quarantinedLessonRows = 0
@@ -490,6 +671,8 @@ internal class SchedulerDataTransfer(
 
         payload.optJSONArray(DATASET_TASKS)?.let { arr ->
             touchedDatasets += DATASET_TASKS
+            // カレンダーイベントIDは端末固有のため同期されず、既存ローカル値を保持する。
+            val existingTasks = dao.getTasksOnce().toMutableList()
             dao.deleteAllTasks()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -497,11 +680,17 @@ internal class SchedulerDataTransfer(
                 val createdDate = runCatching { java.time.LocalDate.parse(obj.optString("createdDate")) }.getOrElse { LocalDate.now() }
                 val completedDate = if (obj.has("completedDate")) runCatching { java.time.LocalDate.parse(obj.optString("completedDate")) }.getOrNull() else null
                 val reminderDate = if (obj.has("reminderDate")) runCatching { java.time.LocalDate.parse(obj.optString("reminderDate")) }.getOrNull() else null
+                val taskSubject = obj.optString("subject", "")
+                val taskTitle = obj.optString("title", "")
+                val preservedTask = existingTasks.firstOrNull {
+                    it.subject == taskSubject && it.title == taskTitle &&
+                        it.dueDate == dueDate && it.createdDate == createdDate
+                }?.also { existingTasks.remove(it) }
                 dao.upsertTask(TaskEntity(
                     lessonId = if (obj.has("lessonId")) obj.optLong("lessonId") else null,
-                    subject = obj.optString("subject", ""),
+                    subject = taskSubject,
                     teacher = obj.optString("teacher", "").takeIf { it.isNotBlank() },
-                    title = obj.optString("title", ""),
+                    title = taskTitle,
                     description = obj.optString("description", "").takeIf { it.isNotBlank() },
                     dueDate = dueDate,
                     dueHour = obj.optInt("dueHour", 23),
@@ -512,17 +701,19 @@ internal class SchedulerDataTransfer(
                     updatedAt = System.currentTimeMillis(),
                     priority = obj.optInt("priority", 0),
                     useTeacherMatching = obj.optBoolean("useTeacherMatching", false),
+                    calendarEventId = preservedTask?.calendarEventId,
                     reminderEnabled = obj.optBoolean("reminderEnabled", false),
                     reminderDate = reminderDate,
                     reminderHour = obj.optInt("reminderHour", 20),
                     reminderMinute = obj.optInt("reminderMinute", 0),
-                    reminderCalendarEventId = null
+                    reminderCalendarEventId = preservedTask?.reminderCalendarEventId
                 ))
             }
         }
 
         payload.optJSONArray(DATASET_PLANS)?.let { arr ->
             touchedDatasets += DATASET_PLANS
+            val existingPlans = dao.getPlansOnce().toMutableList()
             dao.deleteAllPlans()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -530,11 +721,17 @@ internal class SchedulerDataTransfer(
                 val createdDate = runCatching { java.time.LocalDate.parse(obj.optString("createdDate")) }.getOrElse { LocalDate.now() }
                 val completedDate = if (obj.has("completedDate")) runCatching { java.time.LocalDate.parse(obj.optString("completedDate")) }.getOrNull() else null
                 val reminderDate = if (obj.has("reminderDate")) runCatching { java.time.LocalDate.parse(obj.optString("reminderDate")) }.getOrNull() else null
+                val planSubject = obj.optString("subject", "")
+                val planTitle = obj.optString("title", "")
+                val preservedPlan = existingPlans.firstOrNull {
+                    it.subject == planSubject && it.title == planTitle &&
+                        it.dueDate == dueDate && it.createdDate == createdDate
+                }?.also { existingPlans.remove(it) }
                 dao.upsertPlan(PlanEntity(
                     lessonId = if (obj.has("lessonId")) obj.optLong("lessonId") else null,
-                    subject = obj.optString("subject", ""),
+                    subject = planSubject,
                     teacher = obj.optString("teacher", "").takeIf { it.isNotBlank() },
-                    title = obj.optString("title", ""),
+                    title = planTitle,
                     description = obj.optString("description", "").takeIf { it.isNotBlank() },
                     dueDate = dueDate,
                     dueHour = obj.optInt("dueHour", 23),
@@ -545,11 +742,12 @@ internal class SchedulerDataTransfer(
                     updatedAt = System.currentTimeMillis(),
                     priority = obj.optInt("priority", 0),
                     useTeacherMatching = obj.optBoolean("useTeacherMatching", false),
+                    calendarEventId = preservedPlan?.calendarEventId,
                     reminderEnabled = obj.optBoolean("reminderEnabled", false),
                     reminderDate = reminderDate,
                     reminderHour = obj.optInt("reminderHour", 20),
                     reminderMinute = obj.optInt("reminderMinute", 0),
-                    reminderCalendarEventId = null
+                    reminderCalendarEventId = preservedPlan?.reminderCalendarEventId
                 ))
             }
         }
@@ -642,27 +840,85 @@ internal class SchedulerDataTransfer(
             }
         }
 
+        payload.optJSONObject(DATASET_SETTINGS)?.let { obj ->
+            touchedDatasets += DATASET_SETTINGS
+            // 受信内容を次回exportで「自分の変更」と誤認しないようハッシュを合わせる。
+            recordDatasetContentHash(DATASET_SETTINGS, obj.toString())
+            val existing = dao.getSettings()
+            val imported = runCatching {
+                importedSettingsEntity(obj, CURRENT_EXPORT_VERSION, existing?.hfToken)
+            }.getOrNull()
+            if (imported != null && existing != null) {
+                // 端末固有の設定は受信で上書きしない。
+                dao.upsertSettings(
+                    imported.copy(
+                        pendingLegacyTimetableYear = existing.pendingLegacyTimetableYear,
+                        initialSetupCompleted = existing.initialSetupCompleted,
+                        addTasksToCalendar = existing.addTasksToCalendar,
+                        syncLessonsToCalendar = existing.syncLessonsToCalendar,
+                        lessonCalendarSyncStart = existing.lessonCalendarSyncStart,
+                        lessonCalendarSyncEnd = existing.lessonCalendarSyncEnd,
+                    )
+                )
+            } else if (imported != null) {
+                dao.upsertSettings(imported)
+            }
+        }
+
+        payload.optJSONArray(DATASET_NOTIFICATION_EXCLUSIONS)?.let { arr ->
+            touchedDatasets += DATASET_NOTIFICATION_EXCLUSIONS
+            recordDatasetContentHash(DATASET_NOTIFICATION_EXCLUSIONS, arr.toString())
+            dao.deleteAllLessonNotificationExclusions()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val subject = obj.optString("subject", "").trim()
+                if (subject.isBlank()) continue
+                dao.upsertLessonNotificationExclusion(
+                    LessonNotificationExclusionEntity(
+                        subject = subject,
+                        teacher = obj.optString("teacher", "").trim().takeIf { it.isNotBlank() },
+                        matchTeacher = obj.optBoolean("matchTeacher", false),
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+
+        payload.optJSONObject(DATASET_CALENDAR_AUTOMATION)?.let { obj ->
+            touchedDatasets += DATASET_CALENDAR_AUTOMATION
+            applyCalendarAutomation(obj)
+        }
+
         val now = System.currentTimeMillis()
         val metadata = payload.optJSONObject("metadata")
-        if (metadata != null && touchedDatasets.isNotEmpty()) {
+        if (touchedDatasets.isNotEmpty()) {
+            // メタ欠落は「時刻不明」であり現在時刻ではない。既存メタを保持し、
+            // 無ければ 0 とする（欠落を now に膨らませると古い内容が勝ってしまう）。
+            val existingMeta = dao.getAllSyncDatasetMeta().associateBy { it.datasetKey }
             dao.upsertSyncDatasetMetaList(
                 touchedDatasets.map { key ->
-                    val entry = metadata.optJSONObject(key)
-                    val incomingUpdatedAt = entry?.optLong("updatedAt", now) ?: now
+                    val entry = metadata?.optJSONObject(key)
+                    val incomingUpdatedAt = entry?.optLong(
+                        "updatedAt", existingMeta[key]?.lastUpdatedAt ?: 0L
+                    ) ?: (existingMeta[key]?.lastUpdatedAt ?: 0L)
                     SyncDatasetMetaEntity(
                         datasetKey = key,
                         lastUpdatedAt = repository.clampFutureMetaTimestamp(incomingUpdatedAt, now),
-                        lastUpdatedByDeviceId = entry?.optString("updatedByDeviceId", "") ?: ""
+                        lastUpdatedByDeviceId = entry?.optString(
+                            "updatedByDeviceId", existingMeta[key]?.lastUpdatedByDeviceId ?: ""
+                        ) ?: (existingMeta[key]?.lastUpdatedByDeviceId ?: "")
                     )
                 }
             )
-        } else if (touchedDatasets.isNotEmpty()) {
-            repository.touchSyncDatasetMeta(*touchedDatasets.toTypedArray())
         }
         quarantinedLessonRows
     }
 
-    suspend fun importAllData(json: String, requireSettings: Boolean = false) {
+    suspend fun importAllData(
+        json: String,
+        requireSettings: Boolean = false,
+        fromCloudSnapshot: Boolean = false,
+    ) {
         val root = org.json.JSONObject(json)
 
         val importVersion = if (root.has("version") && !root.isNull("version")) {
@@ -921,80 +1177,179 @@ internal class SchedulerDataTransfer(
             }
         }
 
+        // キー欠落（無効化データセット・旧バックアップ）は削除扱いにせず既存を保持する。
+        fun present(key: String): Boolean =
+            normalizedRoot.has(key) && !normalizedRoot.isNull(key)
+        fun shouldReplace(datasetKey: String, vararg keys: String): Boolean =
+            isDatasetEnabled(datasetKey) && keys.any { present(it) }
+
         db.withTransaction {
-            settingsEntity?.let { dao.upsertSettings(it) }
+            if (isDatasetEnabled(DATASET_SETTINGS)) {
+                settingsEntity?.let { imported ->
+                    val existing = dao.getSettings()
+                    dao.upsertSettings(
+                        if (existing == null) imported else imported.copy(
+                            pendingLegacyTimetableYear = existing.pendingLegacyTimetableYear,
+                            initialSetupCompleted = existing.initialSetupCompleted,
+                            addTasksToCalendar = existing.addTasksToCalendar,
+                            syncLessonsToCalendar = existing.syncLessonsToCalendar,
+                            lessonCalendarSyncStart = existing.lessonCalendarSyncStart,
+                            lessonCalendarSyncEnd = existing.lessonCalendarSyncEnd,
+                        )
+                    )
+                }
+            }
 
-            // 隔離行がある取り込みでは「無い行＝削除」と信頼できないため、
-            // 正常行で上書きされない既存行を保持する（全行隔離でも消えない）。
-            // 隔離が無ければ従来どおり全置換し、削除も反映される。
-            val lessonsToStore = mergeImportedLessonsPreservingExistingOnQuarantine(
-                existing = if (quarantinedImportLessonRows > 0) {
-                    dao.getLessonsOnce()
-                } else {
-                    emptyList()
-                },
-                imported = lessonEntities,
-                quarantinedCount = quarantinedImportLessonRows
-            )
-            dao.deleteAllLessons()
-            lessonsToStore.forEach { dao.upsertLesson(it) }
-            repository.ensureLessonRows()
+            if (shouldReplace(DATASET_LESSONS, "lessons")) {
+                // 隔離行がある取り込みでは「無い行＝削除」と信頼できないため、
+                // 正常行で上書きされない既存行を保持する（全行隔離でも消えない）。
+                val lessonsToStore = mergeImportedLessonsPreservingExistingOnQuarantine(
+                    existing = if (quarantinedImportLessonRows > 0) {
+                        dao.getLessonsOnce()
+                    } else {
+                        emptyList()
+                    },
+                    imported = lessonEntities,
+                    quarantinedCount = quarantinedImportLessonRows
+                )
+                dao.deleteAllLessons()
+                lessonsToStore.forEach { dao.upsertLesson(it) }
+                repository.ensureLessonRows()
+            }
 
-            dao.deleteAllLongBreaks()
-            if (longBreakEntities.isNotEmpty()) {
+            if (shouldReplace(DATASET_LONG_BREAKS, "longBreaks")) {
+                dao.deleteAllLongBreaks()
                 longBreakEntities.forEach { dao.upsertLongBreak(it) }
             }
 
-            dao.deleteAllDayTypes()
-            if (dayTypeEntities.isNotEmpty()) dao.upsertDayTypes(dayTypeEntities)
+            if (shouldReplace(DATASET_DAY_TYPES, "dayTypes")) {
+                dao.deleteAllDayTypes()
+                if (dayTypeEntities.isNotEmpty()) dao.upsertDayTypes(dayTypeEntities)
+            }
 
-            dao.deleteAllTasks()
-            if (taskEntities.isNotEmpty()) dao.upsertTasks(taskEntities)
+            if (shouldReplace(DATASET_TASKS, "tasks")) {
+                // カレンダーイベントIDは端末固有のため既存ローカル値を保持する。
+                val existingTasks = dao.getTasksOnce().toMutableList()
+                val tasksToStore = taskEntities.map { task ->
+                    val preserved = existingTasks.firstOrNull {
+                        it.subject == task.subject && it.title == task.title &&
+                            it.dueDate == task.dueDate && it.createdDate == task.createdDate
+                    }?.also { existingTasks.remove(it) }
+                    task.copy(
+                        calendarEventId = preserved?.calendarEventId,
+                        reminderCalendarEventId = preserved?.reminderCalendarEventId,
+                    )
+                }
+                dao.deleteAllTasks()
+                if (tasksToStore.isNotEmpty()) dao.upsertTasks(tasksToStore)
+            }
 
-            dao.deleteAllPlans()
-            if (planEntities.isNotEmpty()) dao.upsertPlans(planEntities)
+            if (shouldReplace(DATASET_PLANS, "plans")) {
+                val existingPlans = dao.getPlansOnce().toMutableList()
+                val plansToStore = planEntities.map { plan ->
+                    val preserved = existingPlans.firstOrNull {
+                        it.subject == plan.subject && it.title == plan.title &&
+                            it.dueDate == plan.dueDate && it.createdDate == plan.createdDate
+                    }?.also { existingPlans.remove(it) }
+                    plan.copy(
+                        calendarEventId = preserved?.calendarEventId,
+                        reminderCalendarEventId = preserved?.reminderCalendarEventId,
+                    )
+                }
+                dao.deleteAllPlans()
+                if (plansToStore.isNotEmpty()) dao.upsertPlans(plansToStore)
+            }
 
-            dao.deleteAllCancelledLessons()
-            if (cancelledLessonEntities.isNotEmpty()) {
+            if (shouldReplace(DATASET_CANCELLED_LESSONS, "cancelledLessons")) {
+                dao.deleteAllCancelledLessons()
                 cancelledLessonEntities.forEach { dao.upsertCancelledLesson(it) }
             }
 
-            dao.deleteAllChangedLessons()
-            if (changedLessonEntities.isNotEmpty()) {
+            if (shouldReplace(DATASET_CHANGED_LESSONS, "changedLessons")) {
+                dao.deleteAllChangedLessons()
                 changedLessonEntities.forEach { dao.upsertChangedLesson(it) }
             }
 
-            dao.deleteAllLessonNotes()
-            if (lessonNoteEntities.isNotEmpty()) {
+            if (shouldReplace(DATASET_LESSON_NOTES, "lessonNotes")) {
+                dao.deleteAllLessonNotes()
                 lessonNoteEntities.forEach { dao.upsertLessonNote(it) }
             }
 
-            dao.deleteAllExamLessons()
-            dao.deleteAllExamDaySchedules()
-            if (examDayScheduleEntities.isNotEmpty()) {
+            if (shouldReplace(DATASET_EXAM_TIMETABLES, "examDaySchedules", "examLessons")) {
+                dao.deleteAllExamLessons()
+                dao.deleteAllExamDaySchedules()
                 examDayScheduleEntities.forEach { dao.upsertExamDaySchedule(it) }
-            }
-            if (examLessonEntities.isNotEmpty()) {
-                dao.upsertExamLessons(examLessonEntities)
+                if (examLessonEntities.isNotEmpty()) {
+                    dao.upsertExamLessons(examLessonEntities)
+                }
             }
 
-            dao.deleteAllLessonNotificationExclusions()
-            if (lessonNotificationExclusionEntities.isNotEmpty()) {
-                lessonNotificationExclusionEntities.forEach { dao.upsertLessonNotificationExclusion(it) }
+            if (shouldReplace(DATASET_NOTIFICATION_EXCLUSIONS, "lessonNotificationExclusions")) {
+                dao.deleteAllLessonNotificationExclusions()
+                lessonNotificationExclusionEntities.forEach {
+                    dao.upsertLessonNotificationExclusion(it)
+                }
+            }
+
+            // カレンダー判定結果（他端末発行分のみ。鮮度・発行元チェック付き）
+            if (isDatasetEnabled(DATASET_CALENDAR_AUTOMATION)) {
+                applyCalendarAutomation(normalizedRoot.optJSONObject(DATASET_CALENDAR_AUTOMATION))
             }
 
             repository.syncDayTypes()
-            repository.touchSyncDatasetMeta(
-                DATASET_LESSONS,
-                DATASET_LONG_BREAKS,
-                DATASET_DAY_TYPES,
-                DATASET_TASKS,
-                DATASET_PLANS,
-                DATASET_CANCELLED_LESSONS,
-                DATASET_CHANGED_LESSONS,
-                DATASET_LESSON_NOTES,
-                DATASET_EXAM_TIMETABLES
-            )
+            // 実際に置換したデータセットだけメタ時刻を進める。キー欠落・無効化で
+            // 保持した既存データまで「今編集した」ことにすると相手の編集に勝ってしまう。
+            val replacedDatasets = buildList {
+                if (shouldReplace(DATASET_LESSONS, "lessons")) add(DATASET_LESSONS)
+                if (shouldReplace(DATASET_LONG_BREAKS, "longBreaks")) add(DATASET_LONG_BREAKS)
+                if (shouldReplace(DATASET_DAY_TYPES, "dayTypes")) add(DATASET_DAY_TYPES)
+                if (shouldReplace(DATASET_TASKS, "tasks")) add(DATASET_TASKS)
+                if (shouldReplace(DATASET_PLANS, "plans")) add(DATASET_PLANS)
+                if (shouldReplace(DATASET_CANCELLED_LESSONS, "cancelledLessons")) {
+                    add(DATASET_CANCELLED_LESSONS)
+                }
+                if (shouldReplace(DATASET_CHANGED_LESSONS, "changedLessons")) {
+                    add(DATASET_CHANGED_LESSONS)
+                }
+                if (shouldReplace(DATASET_LESSON_NOTES, "lessonNotes")) add(DATASET_LESSON_NOTES)
+                if (shouldReplace(DATASET_EXAM_TIMETABLES, "examDaySchedules", "examLessons")) {
+                    add(DATASET_EXAM_TIMETABLES)
+                }
+            }
+            if (replacedDatasets.isNotEmpty()) {
+                repository.touchSyncDatasetMeta(*replacedDatasets.toTypedArray())
+            }
+            // 設定・通知除外は内容ハッシュで変更検知するため、取り込み後の内容を
+            // 記録して次回exportで自分の変更と誤認しない。手動インポートは
+            // ローカル変更としてメタ時刻も進めるが、クラウド取り込みでは進めない。
+            if (settingsEntity != null && isDatasetEnabled(DATASET_SETTINGS)) {
+                val settingsJson = exportedSettingsJson(settingsEntity)
+                    .also(::removeDeviceLocalSettings)
+                recordDatasetContentHash(DATASET_SETTINGS, settingsJson.toString())
+                if (!fromCloudSnapshot) {
+                    repository.touchSyncDatasetMeta(DATASET_SETTINGS)
+                }
+            }
+            if (shouldReplace(DATASET_NOTIFICATION_EXCLUSIONS, "lessonNotificationExclusions")) {
+                val exclusionsJson = org.json.JSONArray().also { arr ->
+                    lessonNotificationExclusionEntities
+                        .sortedWith(compareBy({ it.subject }, { it.teacher.orEmpty() }))
+                        .forEach { exclusion ->
+                            arr.put(org.json.JSONObject().also { obj ->
+                                obj.put("subject", exclusion.subject)
+                                if (exclusion.teacher != null) obj.put("teacher", exclusion.teacher)
+                                obj.put("matchTeacher", exclusion.matchTeacher)
+                                obj.put("createdAt", exclusion.createdAt)
+                            })
+                        }
+                }
+                recordDatasetContentHash(
+                    DATASET_NOTIFICATION_EXCLUSIONS, exclusionsJson.toString()
+                )
+                if (!fromCloudSnapshot) {
+                    repository.touchSyncDatasetMeta(DATASET_NOTIFICATION_EXCLUSIONS)
+                }
+            }
             repository.refreshAcademicYear()
         }
     }

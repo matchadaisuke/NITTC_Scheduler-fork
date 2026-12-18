@@ -7,9 +7,7 @@ import jp.linkserver.nittcsc.data.lessonSyncPartition
 import jp.linkserver.nittcsc.data.syncDatasetKeys
 import org.json.JSONObject
 
-internal class SyncPayloadCoordinator(
-    private val nowProvider: () -> Long = System::currentTimeMillis
-) {
+internal class SyncPayloadCoordinator {
     fun detectConflicts(
         localPayload: JSONObject,
         remotePayload: JSONObject,
@@ -57,7 +55,6 @@ internal class SyncPayloadCoordinator(
         requireCompatibleSyncProtocols(localPayload, remotePayload)
         val merged = JSONObject(localPayload.toString())
         val metadata = JSONObject()
-        val now = nowProvider()
         val localMeta = localPayload.getJSONObject("metadata")
         val remoteMeta = remotePayload.getJSONObject("metadata")
         val commonDatasetKeys = commonDatasets(localPayload, remotePayload).toSet()
@@ -82,7 +79,9 @@ internal class SyncPayloadCoordinator(
                 key,
                 JSONObject().also { item ->
                     val sourceUpdatedAt = sourceMeta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
-                    item.put("updatedAt", maxOf(now, sourceUpdatedAt))
+                    // 勝者の時刻をそのまま保持する。マージ時刻へ膨らませると
+                    // 内容不変のデータセットが後の本物の編集に勝ってしまう。
+                    item.put("updatedAt", sourceUpdatedAt)
                     item.put(
                         "updatedByDeviceId",
                         sourceMeta.optJSONObject(key)?.optString(
@@ -99,10 +98,20 @@ internal class SyncPayloadCoordinator(
             .forEach { key ->
                 val source = if (localPayload.has(key)) localPayload else remotePayload
                 val sourceMeta = if (source === localPayload) localMeta else remoteMeta
-                if (source.has(key)) merged.put(key, source.get(key))
-                metadata.put(key, sourceMeta.optJSONObject(key) ?: JSONObject())
+                // 内容が無いキー（カテゴリ無効化等）の metadata は合成しない。
+                // 入れると未同期データセットの基準時刻だけが前進してしまう。
+                if (source.has(key)) {
+                    merged.put(key, source.get(key))
+                    metadata.put(key, sourceMeta.optJSONObject(key) ?: JSONObject())
+                }
             }
 
+        // settings が勝った場合は後期開始日も勝者設定へ合わせる。
+        merged.optJSONObject(SchedulerRepository.DATASET_SETTINGS)?.let { settings ->
+            val month = settings.optInt("secondTermStartMonth", 10)
+            val day = settings.optInt("secondTermStartDay", 1)
+            merged.put("secondTermStart", "$month-$day")
+        }
         merged.put("metadata", metadata)
         return merged
     }
@@ -130,6 +139,9 @@ internal class SyncPayloadCoordinator(
         SchedulerRepository.DATASET_CHANGED_LESSONS -> "授業変更"
         SchedulerRepository.DATASET_LESSON_NOTES -> "授業メモ"
         SchedulerRepository.DATASET_EXAM_TIMETABLES -> "テスト時間割"
+        SchedulerRepository.DATASET_CALENDAR_AUTOMATION -> "カレンダー判定"
+        SchedulerRepository.DATASET_SETTINGS -> "設定"
+        SchedulerRepository.DATASET_NOTIFICATION_EXCLUSIONS -> "通知除外"
         else -> key
         }
     }
@@ -146,9 +158,12 @@ internal class SyncPayloadCoordinator(
             SchedulerRepository.DATASET_CHANGED_LESSONS -> device.lastChangedLessonsSyncAt
             SchedulerRepository.DATASET_LESSON_NOTES -> device.lastLessonNotesSyncAt
             SchedulerRepository.DATASET_EXAM_TIMETABLES -> device.lastExamTimetablesSyncAt
-        else -> if (lessonSyncPartition(key) != null) {
-            runCatching { JSONObject(device.lastLessonPartitionsSyncAt).optLong(key, 0L) }.getOrDefault(0L)
-        } else 0L
+        // calendarAutomation / settings / lessonNotificationExclusions と
+        // lessons パーティションの基準時刻は、既存の JSON マップ列に同居させる
+        // （Room スキーマ変更なしで競合判定の基準を持たせるため）。
+        else -> runCatching {
+            JSONObject(device.lastLessonPartitionsSyncAt).optLong(key, 0L)
+        }.getOrDefault(0L)
         }
     }
 }

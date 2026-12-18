@@ -18,7 +18,8 @@ import java.time.ZoneOffset
  *
  * 判定結果は Room の `day_types` へ書き戻さない。`day_types` は端末間同期の
  * 対象であり、また手動設定と自動生成行が同じテーブルに混在するため、
- * カレンダー由来の値を書くと他端末へ伝播したり手動設定を失ったりする。
+ * カレンダー由来の値を書くと手動設定を失う。他端末へは判定結果専用
+ * データセット（calendarAutomation）で運び、受信側でもオーバーレイする。
  * 代わりに [applyCalendarDayOverride] で読み取り時にオーバーレイする。
  */
 
@@ -65,6 +66,11 @@ data class CalendarDayOverrideState(
     val signals: Map<LocalDate, CalendarDaySignal> = emptyMap(),
     val readable: Boolean = false,
     val lastRefreshAtMillis: Long = 0L,
+    /** 信号が有効な範囲（リモート受信時）。範囲外は信号なし土曜ルールも適用しない。 */
+    val rangeStart: LocalDate? = null,
+    val rangeEnd: LocalDate? = null,
+    /** 他端末の判定結果を使っているか（表示・再発行防止用）。 */
+    val fromRemote: Boolean = false,
 ) {
     /** オーバーレイを実際に適用してよい状態か。 */
     val active: Boolean get() = config.enabled && readable
@@ -264,6 +270,8 @@ object CalendarDayOverride {
             },
         )
         if (!state.active) return base
+        if (state.rangeStart != null && date.isBefore(state.rangeStart)) return base
+        if (state.rangeEnd != null && date.isAfter(state.rangeEnd)) return base
         if (date.dayOfWeek == DayOfWeek.SUNDAY) return base
 
         // 手動設定は自動判定で上書きしない。

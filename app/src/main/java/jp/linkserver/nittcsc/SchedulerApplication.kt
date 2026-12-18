@@ -3,6 +3,7 @@ package jp.linkserver.nittcsc
 import android.app.Application
 import android.util.Log
 import jp.linkserver.nittcsc.calendar.CalendarDayOverrideCoordinator
+import jp.linkserver.nittcsc.data.CalendarAutomationSyncStore
 import jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator
 import jp.linkserver.nittcsc.sync.CloudFileSyncManager
 import java.io.File
@@ -15,6 +16,8 @@ class SchedulerApplication : Application() {
         super.onCreate()
         // 他の初期化より先に入れ、初期化中のクラッシュも記録できるようにする。
         CrashLog.install(this)
+        // カレンダー判定結果の発行・受信スロットを読み込む（他端末判定の適用用）。
+        CalendarAutomationSyncStore.load(this)
         // Issue #4: 設定・信号キャッシュを読み込み、定期確認を用意する。
         CalendarDayOverrideCoordinator.start(this)
         NotificationScheduleCoordinator.start(this)

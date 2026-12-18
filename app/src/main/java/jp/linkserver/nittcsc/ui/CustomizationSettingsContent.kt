@@ -45,6 +45,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -85,7 +86,7 @@ internal fun CustomizationScheduleSettingsContent(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("カスタム時間割", style = MaterialTheme.typography.titleMedium)
+            Text("カスタム時間割", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -218,7 +219,7 @@ internal fun CustomizationScheduleSettingsContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(preset.name, style = MaterialTheme.typography.bodyLarge)
+                        Text(preset.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                         Text(
                             "${preset.periodsPerDay}コマ / ${preset.firstPeriodStartHour.toString().padStart(2, '0')}:${preset.firstPeriodStartMinute.toString().padStart(2, '0')} 開始",
                             style = MaterialTheme.typography.bodySmall,
@@ -484,7 +485,7 @@ internal fun CloudFileSyncSettingsContent() {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(stringResource(R.string.sync_title_mega_sync), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.sync_title_mega_sync), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Text(
                 stringResource(R.string.mega_sync_description),
                 style = MaterialTheme.typography.bodySmall,

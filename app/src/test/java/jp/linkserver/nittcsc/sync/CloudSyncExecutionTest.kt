@@ -155,6 +155,49 @@ class CloudSyncExecutionTest {
     }
 
     @Test
+    fun disabledDatasetsAreCarriedForwardFromRemote() {
+        val localPayload = JSONObject().put("tasks", "local-task")
+        val localSyncPayload = JSONObject()
+            .put("tasks", "local-task")
+            .put("metadata", JSONObject())
+        val remotePayload = JSONObject()
+            .put("tasks", "remote-task")
+            .put("lessons", "remote-lessons")
+            .put("examDaySchedules", "remote-exam-days")
+            .put("examLessons", "remote-exam-lessons")
+            .toString()
+        val remoteSyncPayload = JSONObject()
+            .put("lessons/2026/FIRST", "remote-partition")
+            .put("examTimetables", "remote-exam")
+            .put(
+                "metadata",
+                JSONObject()
+                    .put("lessons/2026/FIRST", JSONObject().put("updatedAt", 10L))
+                    .put("examTimetables", JSONObject().put("updatedAt", 20L))
+            )
+
+        carryForwardDisabledDatasets(
+            localPayload = localPayload,
+            localSyncPayload = localSyncPayload,
+            remotePayload = remotePayload,
+            remoteSyncPayload = remoteSyncPayload,
+            disabledDatasetKeys = setOf("lessons", "examTimetables"),
+        )
+
+        assertEquals("local-task", localPayload.getString("tasks"))
+        assertEquals("remote-lessons", localPayload.getString("lessons"))
+        assertEquals("remote-exam-days", localPayload.getString("examDaySchedules"))
+        assertEquals("remote-exam-lessons", localPayload.getString("examLessons"))
+        assertEquals("remote-partition", localSyncPayload.getString("lessons/2026/FIRST"))
+        assertEquals("remote-exam", localSyncPayload.getString("examTimetables"))
+        assertEquals(
+            20L,
+            localSyncPayload.getJSONObject("metadata")
+                .getJSONObject("examTimetables").getLong("updatedAt")
+        )
+    }
+
+    @Test
     fun retryDelaysGrowAndAreCapped() {
         assertEquals(2_000L, cloudSyncRetryDelayMillis(0))
         assertEquals(5_000L, cloudSyncRetryDelayMillis(1))

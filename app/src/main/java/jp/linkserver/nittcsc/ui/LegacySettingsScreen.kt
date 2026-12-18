@@ -1451,7 +1451,11 @@ internal fun LegacySettingsScreen(
             SettingsCategoryList(
                 state = state,
                 lessonStartNotificationsEnabled = enabledLessonStartNotifications,
-                onOpenCategory = { settingsCategory = it },
+                // Legacyは詳細画面を持たないため、検索からの詳細遷移は親カテゴリへ寄せる。
+                onOpenCategory = {
+                    settingsCategory =
+                        if (settingsDestinationDepth(it) > 1) settingsDestinationParent(it) else it
+                },
                 onAbout = onAbout
             )
         }
@@ -1518,7 +1522,7 @@ internal fun LegacySettingsScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             },
-                            supportingContent = { Text(themeSummary) },
+                            supportingContent = { Text(themeSummary, style = MaterialTheme.typography.bodySmall) },
                             onClick = { showAppThemeModeDialog = true }
                         )
                     }
@@ -1552,7 +1556,8 @@ internal fun LegacySettingsScreen(
                                             stringResource(R.string.ui_design_material_3)
                                             UiDesignMode.MATERIAL_3_EXPRESSIVE ->
                                             stringResource(R.string.ui_design_material_3_expressive_current)
-                                        }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall
                                     )
                                 },
                                 onClick = { showUiDesignModeDialog = true }
@@ -1808,6 +1813,7 @@ internal fun LegacySettingsScreen(
                     )
                 }
             }
+            SyncCategorySettingsContent()
             CloudFileSyncSettingsContent()
         }
 
@@ -2614,7 +2620,7 @@ private fun UiDesignModeOptionRow(
     ) {
         RadioButton(selected = selected, onClick = null)
         Column(modifier = Modifier.padding(start = 12.dp)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
             if (supportingText != null) {
                 Text(
                     text = supportingText,

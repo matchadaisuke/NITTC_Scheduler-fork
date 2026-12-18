@@ -20,6 +20,7 @@ import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SYNC_PROTOCOL_VERSION_KEY
 import jp.linkserver.nittcsc.data.requireCompatibleSyncProtocols
 import jp.linkserver.nittcsc.data.requireCurrentSyncProtocol
+import jp.linkserver.nittcsc.calendar.CalendarScheduleAutoSwitch
 import jp.linkserver.nittcsc.reminder.NotificationRebuildCoordinator
 import jp.linkserver.nittcsc.data.lessonSyncPartition
 import jp.linkserver.nittcsc.data.syncDatasetKeys
@@ -405,6 +406,7 @@ class NearbySyncManager(
         val merged = withContext(Dispatchers.IO) {
             val merged = buildMergeWithResolutions(localPayload, remotePayload, resolutions)
             repository.applySyncPayload(merged)
+            CalendarScheduleAutoSwitch.checkToday(appContext)
             NotificationRebuildCoordinator.rebuild(appContext, "nearby_sync_merge")
             merged
         }
@@ -434,6 +436,7 @@ class NearbySyncManager(
 
         withContext(Dispatchers.IO) {
             repository.applySyncPayload(mergedPayload)
+            CalendarScheduleAutoSwitch.checkToday(appContext)
             NotificationRebuildCoordinator.rebuild(appContext, "nearby_sync_receive")
         }
 
@@ -474,10 +477,11 @@ class NearbySyncManager(
     }
 
     private fun isConsistentPayload(local: JSONObject, remote: JSONObject): Boolean {
-        return syncDatasetKeys(local, remote).all { key ->
-            local.has(key) && remote.has(key) &&
-                local.opt(key)?.toString() == remote.opt(key)?.toString()
-        }
+        // 片側でカテゴリ無効化されたデータセットはキー自体が省略される。
+        // 両端末に存在するキーだけを比較し、省略を不一致として扱わない。
+        return syncDatasetKeys(local, remote)
+            .filter { key -> local.has(key) && remote.has(key) }
+            .all { key -> local.opt(key)?.toString() == remote.opt(key)?.toString() }
     }
 
     private fun detectNearbyConflicts(local: JSONObject, remote: JSONObject): List<SyncConflict> {
@@ -510,6 +514,9 @@ class NearbySyncManager(
                         SchedulerRepository.DATASET_CHANGED_LESSONS -> "授業変更"
                         SchedulerRepository.DATASET_LESSON_NOTES -> "授業メモ"
                         SchedulerRepository.DATASET_EXAM_TIMETABLES -> "テスト時間割"
+                        SchedulerRepository.DATASET_CALENDAR_AUTOMATION -> "カレンダー判定"
+                        SchedulerRepository.DATASET_SETTINGS -> "設定"
+                        SchedulerRepository.DATASET_NOTIFICATION_EXCLUSIONS -> "通知除外"
                         else -> key
                     },
                     localUpdatedAt = localTs,
@@ -556,8 +563,10 @@ class NearbySyncManager(
             .forEach { key ->
                 val source = if (local.has(key)) local else remote
                 val sourceMeta = if (source === local) localMeta else remoteMeta
-                if (source.has(key)) merged.put(key, source.get(key))
-                newMeta.put(key, sourceMeta.optJSONObject(key) ?: JSONObject())
+                if (source.has(key)) {
+                    merged.put(key, source.get(key))
+                    newMeta.put(key, sourceMeta.optJSONObject(key) ?: JSONObject())
+                }
             }
         merged.put("metadata", newMeta)
         return merged

@@ -16,6 +16,7 @@ import jp.linkserver.nittcsc.data.SyncProfileEntity
 import jp.linkserver.nittcsc.data.SyncRegisteredDeviceEntity
 import jp.linkserver.nittcsc.data.SyncTrustedPeerEntity
 import jp.linkserver.nittcsc.data.requireCurrentSyncProtocol
+import jp.linkserver.nittcsc.calendar.CalendarScheduleAutoSwitch
 import jp.linkserver.nittcsc.reminder.NotificationRebuildCoordinator
 import jp.linkserver.nittcsc.data.lessonPartitionKeys
 import kotlinx.coroutines.CancellationException
@@ -660,6 +661,7 @@ class LocalSyncManager(
             )
         }
         repository.applySyncPayload(merged)
+        CalendarScheduleAutoSwitch.checkToday(appContext)
         NotificationRebuildCoordinator.rebuild(appContext, "local_sync_merge")
         val storedDevice = dao.getSyncRegisteredDevice(session.target.deviceId)
         val expectedFingerprint = storedDevice
@@ -855,6 +857,20 @@ class LocalSyncManager(
                 key,
                 meta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
             )
+        }
+        // 新データセットの競合判定基準時刻も同じ JSON マップへ記録する。
+        // マージ結果に内容が無い（カテゴリ無効化）場合は基準時刻を進めない。
+        listOf(
+            SchedulerRepository.DATASET_CALENDAR_AUTOMATION,
+            SchedulerRepository.DATASET_SETTINGS,
+            SchedulerRepository.DATASET_NOTIFICATION_EXCLUSIONS,
+        ).forEach { key ->
+            if (mergedPayload.has(key)) {
+                lessonPartitionTimes.put(
+                    key,
+                    meta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
+                )
+            }
         }
         dao.upsertSyncRegisteredDevice(
             existing.copy(
@@ -1066,6 +1082,7 @@ class LocalSyncManager(
                         JSONObject().put("ok", false).put("message", auth.failureMessage ?: authFailureMessage(request))
                     } else {
                         repository.applySyncPayload(request.getJSONObject("payload"))
+                        CalendarScheduleAutoSwitch.checkToday(appContext)
                         NotificationRebuildCoordinator.rebuild(appContext, "local_sync_receive")
                         val peerName = if (request.optString("authMode") == "trust") {
                             val peer = dao.getSyncTrustedPeerByToken(request.optString("authValue"))
