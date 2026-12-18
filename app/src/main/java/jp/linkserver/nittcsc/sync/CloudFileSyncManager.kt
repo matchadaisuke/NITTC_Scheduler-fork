@@ -9,6 +9,7 @@ import androidx.room.InvalidationTracker
 import jp.linkserver.nittcsc.data.AppDatabase
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.UiDesignPreferences
+import jp.linkserver.nittcsc.calendar.CalendarScheduleAutoSwitch
 import jp.linkserver.nittcsc.reminder.NotificationRebuildCoordinator
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -35,7 +36,6 @@ import org.json.JSONObject
 import java.io.File
 import java.lang.reflect.Proxy
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Standalone MEGA-backed sync.
@@ -70,7 +70,7 @@ object CloudFileSyncManager {
     private val syncMutex = Mutex()
     private val runtimeMutex = Mutex()
     private val dirtyStateLock = Any()
-    private val applyingRemote = AtomicBoolean(false)
+    private val suppressDirtyDepth = AtomicInteger(0)
     private var databaseObserver: InvalidationTracker.Observer? = null
 
     @Volatile
@@ -541,7 +541,8 @@ object CloudFileSyncManager {
             var quarantinedLessonRows = 0
             if (!preferRemote && dirty && remoteChanged && remote.syncPayload != null) {
                 val mergedPayload = captureSyncFailure {
-                    val localPayload = repository(appContext).exportSyncPayload()
+                    val localPayload = repository(appContext)
+                        .exportSyncPayload(includeSettings = true)
                     SyncPayloadCoordinator().buildMergedPayload(
                         localPayload = localPayload,
                         remotePayload = remote.syncPayload,
@@ -556,7 +557,8 @@ object CloudFileSyncManager {
                     )
                 }
                 val applied = applyRemoteGuarded(appContext) {
-                    repository(appContext).applySyncPayload(mergedPayload)
+                    repository(appContext)
+                        .applySyncPayload(mergedPayload, acceptSettings = true)
                 }
                 if (applied.isFailure) {
                     return@withLock syncResult(
@@ -572,6 +574,8 @@ object CloudFileSyncManager {
                     // この後のアップロードで保持した内容がリモートへ反映され、次回は再発しない。
                     Log.w(TAG, "quarantined $quarantined invalid lesson row(s) during merge")
                 }
+                // 受信したカレンダー判定（時程）を適用してから組み直す。
+                CalendarScheduleAutoSwitch.checkToday(appContext)
                 NotificationRebuildCoordinator.rebuild(appContext, "cloud_sync_merge")
                 mergedRemoteChanges = true
                 Log.i(TAG, "concurrent cloud edits merged by dataset metadata")
@@ -613,6 +617,7 @@ object CloudFileSyncManager {
                 if (quarantinedOnPull > 0) {
                     Log.w(TAG, "quarantined $quarantinedOnPull invalid lesson row(s) during pull")
                 }
+                CalendarScheduleAutoSwitch.checkToday(appContext)
                 NotificationRebuildCoordinator.rebuild(appContext, "cloud_sync_pull")
                 val (stateStored, changedDuringPull) = synchronized(dirtyStateLock) {
                     val latestDirtyAt = preferences.getLong(KEY_LOCAL_DIRTY_AT, 0L)
@@ -663,12 +668,26 @@ object CloudFileSyncManager {
             if (remote == null || dirty || mergedRemoteChanges) {
                 val payloads = captureSyncFailure {
                     val repository = repository(appContext)
-                    JSONObject(repository.exportAllData()) to repository.exportSyncPayload()
+                    JSONObject(repository.exportAllData(forSync = true)) to
+                        repository.exportSyncPayload(includeSettings = true)
                 }.getOrElse {
                     return@withLock syncResult(
                         appContext,
                         CloudSyncDisposition.PERMANENT_FAILURE,
                         "同期データの作成に失敗しました: ${it.userMessage()}"
+                    )
+                }
+                if (remote != null) {
+                    // 無効化カテゴリは相手のクラウドコピーを引き継ぎ、消さない。
+                    carryForwardDisabledDatasets(
+                        localPayload = payloads.first,
+                        localSyncPayload = payloads.second,
+                        remotePayload = remote.payload,
+                        remoteSyncPayload = remote.syncPayload,
+                        disabledDatasetKeys = SyncCategory.entries
+                            .filter { !SyncCategoryPreferences.isEnabled(appContext, it) }
+                            .flatMap { it.datasetKeys }
+                            .toSet(),
                     )
                 }
                 if (remote != null && isSameSyncContent(payloads.first, remote.payload)) {
@@ -830,17 +849,31 @@ object CloudFileSyncManager {
      * ガードを解くと遅れた通知がすり抜けて誤dirtyになる。保留中の通知を
      * refreshVersionsSync で排出してから解く。
      */
-    @SuppressLint("RestrictedApi") // 取り込み直後の誤dirty防止に保留中の無効化通知を排出する
     private suspend fun <T> applyRemoteGuarded(
         context: Context,
         block: suspend () -> T
-    ): Result<T> {
-        applyingRemote.set(true)
+    ): Result<T> = captureSyncFailure { suppressLocalDirtyDuring(context, block) }
+
+    /**
+     * ブロック内のDB書き込みをローカル変更と誤認させない。
+     * リモート判定の適用（時程settings書き込み）や自動切替そのものが
+     * dirty化して送り返すピンポンを防ぐ。保留中の無効化通知は排出してから解く。
+     */
+    @SuppressLint("RestrictedApi") // 誤dirty防止に保留中の無効化通知を排出する
+    internal suspend fun <T> suppressLocalDirtyDuring(
+        context: Context,
+        block: suspend () -> T
+    ): T {
+        // 参照カウント方式: 並行する抑止区間が重なっても、先に終わった側が
+        // 他方のガードまで解いてしまわない。
+        suppressDirtyDepth.incrementAndGet()
         try {
-            return captureSyncFailure { block() }
+            return block()
         } finally {
-            runCatching { AppDatabase.getInstance(context).invalidationTracker.refreshVersionsSync() }
-            applyingRemote.set(false)
+            runCatching {
+                AppDatabase.getInstance(context).invalidationTracker.refreshVersionsSync()
+            }
+            suppressDirtyDepth.decrementAndGet()
         }
     }
 
@@ -856,7 +889,28 @@ object CloudFileSyncManager {
         val db = AppDatabase.getInstance(context)
         val observer = object : InvalidationTracker.Observer(watchedTables) {
             override fun onInvalidated(tables: Set<String>) {
-                if (applyingRemote.get()) return
+                if (suppressDirtyDepth.get() > 0) return
+                // 無効化カテゴリだけの変更では dirty 化しない（送る内容が無いため）。
+                val categories = tables.mapNotNull { table ->
+                    when (table) {
+                        "settings" -> SyncCategory.SETTINGS
+                        "day_types" -> SyncCategory.DAY_TYPES
+                        "long_breaks" -> SyncCategory.LONG_BREAKS
+                        "lessons" -> SyncCategory.TIMETABLE
+                        "cancelled_lessons", "changed_lessons" -> SyncCategory.LESSON_CHANGES
+                        "lesson_notes" -> SyncCategory.LESSON_NOTES
+                        "exam_day_schedules", "exam_lessons" -> SyncCategory.EXAM_TIMETABLES
+                        "lesson_notification_exclusions" -> SyncCategory.NOTIFICATION_EXCLUSIONS
+                        "tasks" -> SyncCategory.TASKS
+                        "plans" -> SyncCategory.PLANS
+                        else -> null
+                    }
+                }
+                if (categories.isNotEmpty() &&
+                    categories.none { SyncCategoryPreferences.isEnabled(context, it) }
+                ) {
+                    return
+                }
                 markLocalDirty(context)
                 scheduleImmediatePush(context)
             }
@@ -906,7 +960,8 @@ object CloudFileSyncManager {
 
     private fun repository(context: Context): SchedulerRepository = SchedulerRepository(
         AppDatabase.getInstance(context),
-        UiDesignPreferences(context)
+        UiDesignPreferences(context),
+        context.applicationContext
     )
 
     private fun prefs(context: Context) =

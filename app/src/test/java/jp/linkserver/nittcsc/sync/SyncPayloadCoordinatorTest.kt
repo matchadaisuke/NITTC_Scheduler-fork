@@ -77,7 +77,7 @@ class SyncPayloadCoordinatorTest {
                 .put(SchedulerRepository.DATASET_TASKS, taskValue)
                 .put(SchedulerRepository.DATASET_PLANS, planValue)
 
-        val merged = SyncPayloadCoordinator(nowProvider = { 1_000L }).buildMergedPayload(
+        val merged = SyncPayloadCoordinator().buildMergedPayload(
             localPayload = payload("local-task", 300L, "old-plan", 100L),
             remotePayload = payload("old-task", 100L, "remote-plan", 300L),
             remoteDeviceId = "remote-device",
@@ -86,5 +86,57 @@ class SyncPayloadCoordinatorTest {
 
         assertEquals("local-task", merged.getString(SchedulerRepository.DATASET_TASKS))
         assertEquals("remote-plan", merged.getString(SchedulerRepository.DATASET_PLANS))
+        // 勝者のメタ時刻を保持し、マージ時刻へ膨らませない。
+        val metadata = merged.getJSONObject("metadata")
+        assertEquals(
+            300L,
+            metadata.getJSONObject(SchedulerRepository.DATASET_TASKS).getLong("updatedAt")
+        )
+        assertEquals(
+            300L,
+            metadata.getJSONObject(SchedulerRepository.DATASET_PLANS).getLong("updatedAt")
+        )
+    }
+
+    @Test
+    fun disabledDatasetKeyAndMetadataAreNotSynthesized() {
+        fun payload(withTasks: Boolean) = JSONObject().putCurrentSyncProtocolVersion()
+            .put("device", JSONObject().put("deviceId", "device"))
+            .put(
+                "metadata",
+                JSONObject().also { meta ->
+                    if (withTasks) {
+                        meta.put(
+                            SchedulerRepository.DATASET_TASKS,
+                            JSONObject().put("updatedAt", 300L)
+                        )
+                    }
+                }
+            )
+            .also { if (withTasks) it.put(SchedulerRepository.DATASET_TASKS, "remote-task") }
+
+        val merged = SyncPayloadCoordinator().buildMergedPayload(
+            localPayload = payload(withTasks = false),
+            remotePayload = payload(withTasks = true),
+            remoteDeviceId = "remote-device",
+            resolutions = emptyMap()
+        )
+        assertEquals("remote-task", merged.getString(SchedulerRepository.DATASET_TASKS))
+        assertEquals(
+            300L,
+            merged.getJSONObject("metadata")
+                .getJSONObject(SchedulerRepository.DATASET_TASKS).getLong("updatedAt")
+        )
+
+        val bothDisabled = SyncPayloadCoordinator().buildMergedPayload(
+            localPayload = payload(withTasks = false),
+            remotePayload = payload(withTasks = false),
+            remoteDeviceId = "remote-device",
+            resolutions = emptyMap()
+        )
+        assertFalse(bothDisabled.has(SchedulerRepository.DATASET_TASKS))
+        assertFalse(
+            bothDisabled.getJSONObject("metadata").has(SchedulerRepository.DATASET_TASKS)
+        )
     }
 }

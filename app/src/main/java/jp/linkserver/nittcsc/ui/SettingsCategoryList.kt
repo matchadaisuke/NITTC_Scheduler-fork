@@ -20,6 +20,7 @@ internal fun SettingsCategoryList(
 ) {
     val on = stringResource(R.string.settings_summary_on)
     val off = stringResource(R.string.settings_summary_off)
+    SettingsSearchContent(onOpenCategory = onOpenCategory, onAbout = onAbout) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         AppSettingsGroup {
             item("category-timetable") {
@@ -89,6 +90,7 @@ internal fun SettingsCategoryList(
             }
         }
     }
+    }
 }
 
 /** カテゴリ下層のタイトル文字列リソース。 */
@@ -100,5 +102,8 @@ internal fun settingsCategoryTitleRes(destination: SettingsDestination): Int = w
     SettingsDestination.DISPLAY -> R.string.settings_category_display
     SettingsDestination.DATA -> R.string.settings_category_data
     SettingsDestination.EXPERIMENTAL -> R.string.section_experimental
+    SettingsDestination.LESSON, SettingsDestination.EXAM, SettingsDestination.SPECIAL ->
+        R.string.settings_category_timetable
+    SettingsDestination.LESSON_NOTIFICATIONS -> R.string.notification_settings_title
     else -> R.string.settings_title
 }

@@ -1022,6 +1022,7 @@ fun SettingsScreen(
                     )
                 }
             }
+            SyncCategorySettingsContent()
             CloudFileSyncSettingsContent()
         }
 
@@ -1268,7 +1269,7 @@ private fun UiDesignModeOptionRow(
     ) {
         RadioButton(selected = selected, onClick = null)
         Column(modifier = Modifier.padding(start = 12.dp)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
             if (supportingText != null) {
                 Text(
                     text = supportingText,

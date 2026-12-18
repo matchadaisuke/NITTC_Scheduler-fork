@@ -46,11 +46,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import jp.linkserver.pyrite.settings.SettingsGroup
 import jp.linkserver.pyrite.settings.SettingsContentCard
 import jp.linkserver.pyrite.settings.SettingsSwitchItem
@@ -253,15 +251,10 @@ fun AppSettingsGroup(
 
 @Composable
 fun AppSettingsCategory(title: String, modifier: Modifier = Modifier) {
-    val expressive = LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE
     Text(
         text = title,
         modifier = modifier.semantics { heading() },
-        style = if (expressive) MaterialTheme.typography.titleSmall.copy(
-            fontFamily = FontFamily.SansSerif, fontSize = 15.sp, lineHeight = 20.sp,
-            letterSpacing = 0.1.sp
-        )
-            else MaterialTheme.typography.titleMedium,
+        style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.Bold
     )
@@ -269,9 +262,11 @@ fun AppSettingsCategory(title: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun SettingsItemText(title: String, summary: String?, modifier: Modifier = Modifier) {
+    // 通常M3の他の設定行（LegacySettingsSwitchRow / SettingsNavigationCard）と文字サイズを揃える。
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-        if (!summary.isNullOrEmpty()) Text(summary, style = MaterialTheme.typography.bodyLarge,
+        Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface)
+        if (!summary.isNullOrEmpty()) Text(summary, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import jp.linkserver.pyrite.settings.SettingsContentCard
 import jp.linkserver.nittcsc.R
@@ -140,10 +141,10 @@ internal fun LessonStartNotificationSettingsContent(
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(exclusion.subject, style = MaterialTheme.typography.bodyLarge)
+                                    Text(exclusion.subject, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                                     if (exclusion.matchTeacher && !exclusion.teacher.isNullOrBlank()) {
                                         Text(stringResource(R.string.label_lesson_start_notification_exclusion_teacher, exclusion.teacher),
-                                            style = MaterialTheme.typography.bodyMedium)
+                                            style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
                                 TextButton(onClick = { onDeleteExclusion(exclusion) }, enabled = enabled) {

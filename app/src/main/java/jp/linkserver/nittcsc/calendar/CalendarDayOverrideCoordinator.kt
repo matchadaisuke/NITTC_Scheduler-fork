@@ -16,7 +16,13 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import jp.linkserver.nittcsc.data.AppDatabase
+import jp.linkserver.nittcsc.data.CalendarAutomationSyncStore
 import jp.linkserver.nittcsc.data.CalendarDayOverrideStore
+import jp.linkserver.nittcsc.data.SchedulerRepository
+import jp.linkserver.nittcsc.data.UiDesignPreferences
+import jp.linkserver.nittcsc.sync.CloudFileSyncManager
+import jp.linkserver.nittcsc.sync.SyncCategory
+import jp.linkserver.nittcsc.sync.SyncCategoryPreferences
 import jp.linkserver.nittcsc.reminder.NotificationRebuildCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -146,18 +152,28 @@ object CalendarDayOverrideCoordinator {
             val state = CalendarDayOverrideStore.load(appContext)
             if (!state.config.enabled) {
                 val changed = CalendarDayOverrideStore.saveRefreshResult(appContext, null)
+                // 無効化も判定結果として発行し、受信側の古い信号を消す。
+                issueDaySignals(appContext, null, null, null)
                 if (changed || rebuildEvenIfUnchanged) rebuild(appContext)
                 return@withLock changed
             }
+            var rangeStart: LocalDate? = null
+            var rangeEnd: LocalDate? = null
             val signals = withContext(Dispatchers.IO) {
                 val settings = AppDatabase.getInstance(appContext).schedulerDao().getSettings()
                 val today = LocalDate.now()
                 val from = settings?.termStart ?: today.minusDays(30)
                 val to = settings?.termEnd ?: today.plusDays(370)
+                rangeStart = from
+                rangeEnd = to
                 DeviceCalendarDayOverrideReader(appContext)
                     .readSignals(from, to, state.config)
             }
             val changed = CalendarDayOverrideStore.saveRefreshResult(appContext, signals)
+            // 読めた場合のみ発行する。失敗時は発行せず受信側の鮮度切れに任せる。
+            if (signals != null) {
+                issueDaySignals(appContext, signals, rangeStart, rangeEnd)
+            }
             if (changed || rebuildEvenIfUnchanged) rebuild(appContext)
             changed
         } catch (cancelled: CancellationException) {
@@ -170,6 +186,34 @@ object CalendarDayOverrideCoordinator {
             }.getOrDefault(false)
             if (changed) rebuild(appContext)
             changed
+        }
+    }
+
+    /**
+     * 判定結果を同期データセットへ発行する。内容が変わった場合のみ
+     * メタ時刻を進めて dirty 化する（同一内容の再送防止）。
+     */
+    private suspend fun issueDaySignals(
+        context: Context,
+        signals: Map<LocalDate, jp.linkserver.nittcsc.logic.CalendarDaySignal>?,
+        rangeStart: LocalDate?,
+        rangeEnd: LocalDate?,
+    ) {
+        val issued = runCatching {
+            CalendarAutomationSyncStore.saveLocalDaySignals(
+                context, signals, rangeStart, rangeEnd
+            )
+        }.getOrDefault(false)
+        if (!issued) return
+        runCatching {
+            SchedulerRepository(
+                AppDatabase.getInstance(context),
+                UiDesignPreferences(context),
+                context,
+            ).touchCalendarAutomationMeta()
+        }
+        if (SyncCategoryPreferences.isEnabled(context, SyncCategory.CALENDAR_AUTOMATION)) {
+            CloudFileSyncManager.requestImmediateSync(context)
         }
     }
 

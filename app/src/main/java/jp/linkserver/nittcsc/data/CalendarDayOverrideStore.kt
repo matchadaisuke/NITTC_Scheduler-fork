@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import jp.linkserver.nittcsc.logic.CalendarDayOverride
 import jp.linkserver.nittcsc.logic.CalendarDayOverrideConfig
 import jp.linkserver.nittcsc.logic.CalendarDayOverrideState
+import jp.linkserver.nittcsc.logic.CalendarAutomationPayload
+import jp.linkserver.nittcsc.logic.CalendarAutomationSync
 import jp.linkserver.nittcsc.logic.CalendarDaySignal
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,9 +17,11 @@ import java.time.LocalDate
 /**
  * Issue #4 の設定と信号キャッシュの端末ローカル保存。
  *
- * Room / 端末間同期には入れない: READ_CALENDAR 権限と「端末へ同期されて
+ * 設定そのものは端末間同期に入れない: READ_CALENDAR 権限と「端末へ同期されて
  * いる Google カレンダー」は端末ごとに違うため、他端末へ設定だけ移っても
  * 読めずに土曜判定が反転する事故になる（NearbySyncPreferences と同じ境界）。
+ * 一方、判定結果は calendarAutomation データセットで同期し、自端末で
+ * 読めていない場合のみリモート信号をオーバーレイに使う（自端末優先）。
  *
  * 通知 Worker / ウィジェットは別タイミングで起動するため、プロセス開始時に
  * [load] で読み込み、[snapshot] は権限の現在値でも readable を落とす
@@ -34,6 +38,30 @@ object CalendarDayOverrideStore {
 
     private val _state = MutableStateFlow(CalendarDayOverrideState())
     val stateFlow: StateFlow<CalendarDayOverrideState> = _state.asStateFlow()
+
+    /** 自端末の読み取り状態（発行・設定表示用。リモート合成前）。 */
+    @Volatile
+    private var localState = CalendarDayOverrideState()
+
+    @Volatile
+    private var remotePayload: CalendarAutomationPayload? = null
+
+    /** 他端末の判定結果を受け取る。発行はしない（再発行ピンポン防止）。 */
+    @Synchronized
+    fun setRemotePayload(payload: CalendarAutomationPayload?) {
+        remotePayload = payload
+        publishEffective(localState)
+    }
+
+    /** 自端末の生状態。発行フックはこちらを読むこと（合成済みを読むと再発行になる）。 */
+    fun localCurrent(): CalendarDayOverrideState = localState
+
+    private fun publishEffective(local: CalendarDayOverrideState) {
+        localState = local
+        _state.value = CalendarAutomationSync.effectiveDayState(
+            local, remotePayload, System.currentTimeMillis()
+        )
+    }
 
     @Volatile
     private var loaded = false
@@ -60,7 +88,7 @@ object CalendarDayOverrideStore {
             lastRefreshAtMillis = prefs.getLong(KEY_LAST_REFRESH_AT, 0L),
         )
         loaded = true
-        _state.value = state
+        publishEffective(state)
         return state
     }
 
@@ -69,16 +97,28 @@ object CalendarDayOverrideStore {
      * readable を落として返す（キャッシュ自体は消さない）。
      */
     fun snapshot(context: Context): CalendarDayOverrideState {
-        val state = if (loaded) _state.value else load(context)
-        return if (state.config.enabled && state.readable && !hasReadPermission(context)) {
-            state.copy(readable = false)
+        if (!loaded) load(context)
+        val local = if (localState.config.enabled && localState.readable &&
+            !hasReadPermission(context)
+        ) {
+            localState.copy(readable = false)
         } else {
-            state
+            localState
         }
+        return CalendarAutomationSync.effectiveDayState(
+            local, remotePayload, System.currentTimeMillis()
+        )
     }
 
     /** Context を持たない Repository 経路用。Application 起動時に [load] 済みの前提。 */
-    fun current(): CalendarDayOverrideState = _state.value
+    fun current(): CalendarDayOverrideState {
+        // リモート信号の鮮度切れを読み取り時に反映する。
+        val effective = CalendarAutomationSync.effectiveDayState(
+            localState, remotePayload, System.currentTimeMillis()
+        )
+        if (effective != _state.value) _state.value = effective
+        return effective
+    }
 
     /**
      * 設定を保存する。パターンや有効状態が変わったら古い信号は破棄し、
@@ -86,7 +126,8 @@ object CalendarDayOverrideStore {
      */
     @Synchronized
     fun saveConfig(context: Context, config: CalendarDayOverrideConfig): CalendarDayOverrideState {
-        val previous = if (loaded) _state.value else load(context)
+        if (!loaded) load(context)
+        val previous = localState
         val changed = previous.config != config
         val next = if (changed) {
             CalendarDayOverrideState(
@@ -110,7 +151,7 @@ object CalendarDayOverrideStore {
             }
             .apply()
         loaded = true
-        _state.value = next
+        publishEffective(next)
         return next
     }
 
@@ -125,7 +166,8 @@ object CalendarDayOverrideStore {
         signals: Map<LocalDate, CalendarDaySignal>?,
         nowMillis: Long = System.currentTimeMillis(),
     ): Boolean {
-        val previous = if (loaded) _state.value else load(context)
+        if (!loaded) load(context)
+        val previous = localState
         val next = previous.copy(
             signals = signals ?: previous.signals,
             readable = signals != null,
@@ -137,7 +179,7 @@ object CalendarDayOverrideStore {
             .putLong(KEY_LAST_REFRESH_AT, nowMillis)
             .apply()
         loaded = true
-        _state.value = next
+        publishEffective(next)
         return previous.config != next.config ||
             previous.signals != next.signals ||
             previous.readable != next.readable

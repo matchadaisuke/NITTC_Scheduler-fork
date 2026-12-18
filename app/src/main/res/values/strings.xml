@@ -480,6 +480,14 @@
     <string name="settings_summary_calendar_automation">登校日・休日の自動判定: %1$s</string>
     <string name="settings_calendar_automation_preset_link">時程プリセットの判定文字列</string>
     <string name="settings_calendar_automation_preset_link_summary">時間割設定のプリセットで判定文字列と通常の時程を設定します</string>
+    <string name="settings_search_placeholder">設定を検索</string>
+    <string name="settings_search_cd">設定を検索</string>
+    <string name="settings_search_clear_cd">検索語を消去</string>
+    <string name="settings_search_no_results">該当する設定が見つかりませんでした。</string>
+    <string name="settings_search_saturday_classes">土曜授業</string>
+    <string name="settings_search_saturday_classes_summary">オンにすると土曜日の時間割を編集・表示・通知できます。</string>
+    <string name="settings_search_schedule_preset">時程プリセット</string>
+    <string name="settings_search_schedule_preset_summary">現在の時程を保存し、カレンダーの予定で自動切替できます。</string>
     <string name="section_timetable_settings">時間割設定</string>
     <string name="settings_timetable_time_editor_title">授業時間</string>
     <string name="settings_exam_time_editor_title">試験時間</string>

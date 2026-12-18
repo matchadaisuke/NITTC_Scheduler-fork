@@ -3,11 +3,13 @@ package jp.linkserver.nittcsc.data
 import org.json.JSONObject
 
 internal const val LEGACY_SYNC_PROTOCOL_VERSION = 0
+// 5 -> 6: calendarAutomation / settings / lessonNotificationExclusions データセット追加、
+// 同期カテゴリ無効化時のキー省略、メタ欠落時の時刻付け・マージ時メタ時刻の扱い変更のため。
 // 4 -> 5: 土曜(6)行の受理と不正行の隔離・既存行保持でマージ判定が変わったため
 // （AGENTS.md「競合・マージ判定を変更したら必ず1増やす」）。
 // MEGA経路では旧版 syncPayload を破棄してスナップショット同期へ切り替えるため、
 // 旧版端末のデータ自体は読み込める。ローカル/Nearby同期は両端末の更新が必要。
-internal const val CURRENT_SYNC_PROTOCOL_VERSION = 5
+internal const val CURRENT_SYNC_PROTOCOL_VERSION = 6
 internal const val SYNC_PROTOCOL_VERSION_KEY = "syncProtocolVersion"
 
 internal fun JSONObject.putCurrentSyncProtocolVersion(): JSONObject {

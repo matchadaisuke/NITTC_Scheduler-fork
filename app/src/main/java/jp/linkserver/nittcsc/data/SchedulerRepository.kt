@@ -34,7 +34,9 @@ import java.time.temporal.TemporalAdjusters
 
 class SchedulerRepository(
     private val db: AppDatabase,
-    private val uiDesignPreferences: UiDesignPreferences
+    private val uiDesignPreferences: UiDesignPreferences,
+    /** カレンダー判定結果の端末ローカル保存用。無い経路（テスト等）では同期対象外として扱う。 */
+    internal val appContext: android.content.Context? = null
 ) {
 
     private val dao: SchedulerDao = db.schedulerDao()
@@ -51,6 +53,9 @@ class SchedulerRepository(
         const val DATASET_CHANGED_LESSONS = "changedLessons"
         const val DATASET_LESSON_NOTES = "lessonNotes"
         const val DATASET_EXAM_TIMETABLES = "examTimetables"
+        const val DATASET_CALENDAR_AUTOMATION = "calendarAutomation"
+        const val DATASET_SETTINGS = "settings"
+        const val DATASET_NOTIFICATION_EXCLUSIONS = "lessonNotificationExclusions"
         val SYNC_DATASET_KEYS = listOf(
             DATASET_TASKS,
             DATASET_PLANS,
@@ -60,7 +65,10 @@ class SchedulerRepository(
             DATASET_CANCELLED_LESSONS,
             DATASET_CHANGED_LESSONS,
             DATASET_LESSON_NOTES,
-            DATASET_EXAM_TIMETABLES
+            DATASET_EXAM_TIMETABLES,
+            DATASET_CALENDAR_AUTOMATION,
+            DATASET_SETTINGS,
+            DATASET_NOTIFICATION_EXCLUSIONS
         )
     }
 
@@ -601,6 +609,7 @@ class SchedulerRepository(
         }
         ensureLessonRows()
         syncDayTypes()
+        touchSyncDatasetMeta(DATASET_DAY_TYPES)
     }
 
     suspend fun saveSchedulePreset(name: String) {
@@ -1075,6 +1084,11 @@ class SchedulerRepository(
         }
 
         dao.upsertDayTypes(rebuilt)
+        // 再構築で内容が実際に変わった場合のみメタ時刻を進める
+        // （変わっていない再構築や初回生成で相手の新しいAB表に勝たないため）。
+        if (existing.isNotEmpty() && rebuilt.any { existing[it.date] != it }) {
+            touchSyncDatasetMeta(DATASET_DAY_TYPES)
+        }
     }
 
     suspend fun generateLessons(range: ExportRange, today: LocalDate = LocalDate.now()): List<GeneratedLesson> {
@@ -1315,6 +1329,11 @@ class SchedulerRepository(
 
     internal fun clampFutureMetaTimestamp(value: Long, now: Long): Long {
         return value.coerceAtMost(now + MAX_FUTURE_META_DRIFT_MS)
+    }
+
+    /** カレンダー判定結果の発行時にメタ時刻を進める。 */
+    suspend fun touchCalendarAutomationMeta() {
+        touchSyncDatasetMeta(DATASET_CALENDAR_AUTOMATION)
     }
 
     internal suspend fun touchSyncDatasetMeta(vararg datasetKeys: String) {
@@ -1789,7 +1808,7 @@ class SchedulerRepository(
         return resolvedTeacherCandidates.any { it.equals(normalizedTeacher, ignoreCase = true) }
     }
 
-    suspend fun exportAllData(): String = dataTransfer.exportAllData()
+    suspend fun exportAllData(forSync: Boolean = false): String = dataTransfer.exportAllData(forSync)
 
     suspend fun exportQrShare(selection: QrShareSelection): QrSharePayload =
         QrShareTransfer(this, db).export(selection)
@@ -1797,11 +1816,14 @@ class SchedulerRepository(
     suspend fun importQrShare(payload: QrSharePayload, approvedNoteReplacements: Set<LessonNoteEntity> = emptySet()): QrShareImportedData =
         QrShareTransfer(this, db).import(payload, approvedNoteReplacements)
 
-    suspend fun exportSyncPayload(): org.json.JSONObject = dataTransfer.exportSyncPayload()
+    suspend fun exportSyncPayload(includeSettings: Boolean = false): org.json.JSONObject =
+        dataTransfer.exportSyncPayload(includeSettings)
 
     /** 戻り値は隔離した不正な時間割行の件数（0なら全件適用）。 */
-    suspend fun applySyncPayload(payload: org.json.JSONObject): Int =
-        db.withTransaction { dataTransfer.applySyncPayload(payload) }
+    suspend fun applySyncPayload(
+        payload: org.json.JSONObject,
+        acceptSettings: Boolean = false,
+    ): Int = db.withTransaction { dataTransfer.applySyncPayload(payload, acceptSettings) }
 
     suspend fun importAllData(json: String, requireSettings: Boolean = false) {
         dataTransfer.importAllData(json, requireSettings)
@@ -1817,10 +1839,14 @@ class SchedulerRepository(
         payload: String,
         syncPayload: org.json.JSONObject?
     ): Int = db.withTransaction {
-        dataTransfer.importAllData(payload, requireSettings = true)
+        // 設定カテゴリ無効化時はスナップショットから settings が省略されるため必須にしない。
+        // 欠落時は既存設定を保持する（キー欠落＝削除ではない）。
+        dataTransfer.importAllData(
+            payload, requireSettings = false, fromCloudSnapshot = true
+        )
         // Version 3 keeps per-dataset metadata beside the full backup payload.
         // Restore it after legacy import timestamps have been generated.
-        syncPayload?.let { dataTransfer.applySyncPayload(it) } ?: 0
+        syncPayload?.let { dataTransfer.applySyncPayload(it, acceptSettings = true) } ?: 0
     }
 }
 
