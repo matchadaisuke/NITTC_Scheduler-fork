@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +57,7 @@ object CloudFileSyncManager {
     private const val KEY_LOCAL_DIRTY_AT = "local_dirty_at"
     private const val KEY_LAST_STATUS = "last_status"
     private const val KEY_LAST_SUCCESS_AT = "last_success_at"
+    private const val KEY_LAST_SUCCESS_GENERATION = "last_success_generation"
 
     private const val REMOTE_FOLDER_NAME = "NITTC Scheduler"
     private const val REMOTE_FILE_NAME = "scheduler-sync.json"
@@ -65,6 +68,10 @@ object CloudFileSyncManager {
 
     /** 変更検知のたびにWorkManagerへ積むとAPPENDチェーンが伸びるため、バックアップ投入を間引く間隔。 */
     private const val IMMEDIATE_WORKER_ENQUEUE_MIN_INTERVAL_MS = 15_000L
+
+    /** 自端末アップロードの自己発火通知を吸収する期限（アップロード中／完了直後）。 */
+    private const val SELF_NODE_CHANGE_SUPPRESS_IN_FLIGHT_MS = 180_000L
+    private const val SELF_NODE_CHANGE_SUPPRESS_AFTER_UPLOAD_MS = 15_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
@@ -84,11 +91,15 @@ object CloudFileSyncManager {
     private val activeSyncCount = AtomicInteger(0)
     private val lastSuccessElapsed = AtomicLong(-1L)
 
+    /** 自端末アップロード由来のノード変更通知を1回だけ吸収する（ランタイム再作成をまたいで保持）。 */
+    private val selfNodeChangeSuppressor = SelfNodeChangeSuppressor()
+
     // ソフト同期の単一実行＋追加実行1回分の予約。softSyncLock で守る。
     private val softSyncLock = Any()
     private var softSyncRunning = false
     private var pendingSoftSyncReason: String? = null
     private var pendingSoftSyncMaxAttempts = 0
+    private var pendingSoftSyncForce = false
 
     // scheduleImmediatePush は InvalidationTracker のスレッドから並行に呼ばれ得る。
     private val changeSyncLock = Any()
@@ -148,13 +159,19 @@ object CloudFileSyncManager {
     /**
      * 画面復帰・起動などの「そろそろ同期したい」タイミング用。多重実行を避け、
      * 直近の成功から [minIntervalMs] 以内なら何もしない。失敗時は [syncWithRetry] が再試行する。
+     *
+     * 実行する場合は force で直前成功の集約（[shouldSkipSyncAfterRecentSuccess]）を回避する。
+     * プロセス再起動直後は相手端末の変更通知（ノード通知）をまだ受けていないため、
+     * 永続化された直前成功と要求世代不進だけでは「リモートが変わっていない」とは言えず、
+     * 集約すると定期同期（15分）まで取り込まれない。プロセス内での連打抑制は
+     * [minIntervalMs]（起動時は0、復帰時は既定値）が担う。
      */
     fun syncSoon(context: Context, reason: String, minIntervalMs: Long = SOFT_SYNC_MIN_INTERVAL_MS) {
         val appContext = context.applicationContext
         if (!isConfigured(appContext)) return
         val last = lastSuccessElapsed.get()
         if (minIntervalMs > 0L && last >= 0L && SystemClock.elapsedRealtime() - last < minIntervalMs) return
-        launchSoftSync(appContext, reason)
+        launchSoftSync(appContext, reason, force = true)
     }
 
     /**
@@ -201,7 +218,8 @@ object CloudFileSyncManager {
     private fun launchSoftSync(
         context: Context,
         reason: String,
-        maxAttempts: Int = CLOUD_SYNC_IN_PROCESS_MAX_ATTEMPTS
+        maxAttempts: Int = CLOUD_SYNC_IN_PROCESS_MAX_ATTEMPTS,
+        force: Boolean = false
     ) {
         val appContext = context.applicationContext
         synchronized(softSyncLock) {
@@ -209,6 +227,9 @@ object CloudFileSyncManager {
                 pendingSoftSyncReason = reason
                 // 予約側の試行回数を落とさない（例: 通知時3回が既定4回に化ける/その逆を防ぐ）。
                 pendingSoftSyncMaxAttempts = maxOf(pendingSoftSyncMaxAttempts, maxAttempts)
+                // 予約に集約されても force を落とさない。複数のトリガが1回の追加実行に
+                // まとまる場合は、どれか1つでも force ならその実行は集約を回避する。
+                pendingSoftSyncForce = pendingSoftSyncForce || force
                 return
             }
             softSyncRunning = true
@@ -216,14 +237,22 @@ object CloudFileSyncManager {
         scope.launch {
             var nextReason: String? = reason
             var nextMaxAttempts = maxAttempts
+            var nextForce = force
             try {
                 while (nextReason != null) {
-                    syncWithRetry(appContext, nextReason, maxAttempts = nextMaxAttempts)
+                    syncWithRetry(
+                        appContext,
+                        nextReason,
+                        maxAttempts = nextMaxAttempts,
+                        force = nextForce
+                    )
                     synchronized(softSyncLock) {
                         nextReason = pendingSoftSyncReason
                         nextMaxAttempts = pendingSoftSyncMaxAttempts
+                        nextForce = pendingSoftSyncForce
                         pendingSoftSyncReason = null
                         pendingSoftSyncMaxAttempts = 0
+                        pendingSoftSyncForce = false
                         if (nextReason == null) softSyncRunning = false
                     }
                 }
@@ -232,6 +261,7 @@ object CloudFileSyncManager {
                     softSyncRunning = false
                     pendingSoftSyncReason = null
                     pendingSoftSyncMaxAttempts = 0
+                    pendingSoftSyncForce = false
                 }
                 if (error is CancellationException) throw error
                 Log.w(TAG, "soft sync failed reason=$reason", error)
@@ -248,7 +278,8 @@ object CloudFileSyncManager {
         context: Context,
         reason: String,
         preferRemote: Boolean = false,
-        maxAttempts: Int = CLOUD_SYNC_IN_PROCESS_MAX_ATTEMPTS
+        maxAttempts: Int = CLOUD_SYNC_IN_PROCESS_MAX_ATTEMPTS,
+        force: Boolean = false
     ): CloudSyncExecutionResult {
         val appContext = context.applicationContext
         if (!isConfigured(appContext)) {
@@ -264,7 +295,7 @@ object CloudFileSyncManager {
         }
         var last: CloudSyncExecutionResult? = null
         for (attempt in 0 until maxAttempts.coerceAtLeast(1)) {
-            val result = executeSync(appContext, preferRemote)
+            val result = executeSync(appContext, preferRemote, force)
             last = result
             Log.i(TAG, "sync attempt=${attempt + 1}/$maxAttempts reason=$reason disposition=${result.disposition}")
             if (result.disposition != CloudSyncDisposition.RETRY) return result
@@ -332,8 +363,8 @@ object CloudFileSyncManager {
                 candidate.fetchNodes()
                 val session = candidate.dumpSession()
                 require(session.isNotBlank()) { "MEGAセッションを取得できませんでした" }
-                candidate.observeNodeChanges {
-                    CloudFileSyncWorker.enqueueImmediate(appContext)
+                candidate.observeNodeChanges { changedNodeNames ->
+                    handleMegaNodeChanges(appContext, changedNodeNames)
                 }
                 val sessionStored = prefs(appContext).edit()
                     .putString(KEY_SESSION, session)
@@ -345,7 +376,11 @@ object CloudFileSyncManager {
                 check(sessionStored) { "MEGAセッションを端末へ保存できませんでした" }
                 val previousRuntime = runtime
                 runtime = candidate
-                previousRuntime?.close()
+                if (previousRuntime != null) {
+                    // 旧ランタイムを使っている同期があれば、その終了後に終了させる。
+                    // runtimeMutex 保持中に syncMutex を取るとデッドロックするため非同期にする。
+                    scope.launch { syncMutex.withLock { previousRuntime.close() } }
+                }
                 CloudFileSyncWorker.schedule(appContext)
                 registerDatabaseObserver(appContext)
                 null
@@ -357,9 +392,14 @@ object CloudFileSyncManager {
                 throw cancelled
             } catch (error: Throwable) {
                 candidate.close()
-                when ((error as? MegaOperationException)?.code) {
-                    -26 -> "2段階認証が有効です。認証コードを入力して再度ログインしてください"
-                    -9 -> "MEGAのメールアドレスまたはパスワードが正しくありません"
+                val megaError = error as? MegaOperationException
+                when {
+                    // -9/-26 が認証失敗を意味するのはログイン操作のときだけ。
+                    // ログイン成功後の fetchNodes 等の -9 をパスワード誤りと表示しない。
+                    megaError?.operation == MegaOperation.LOGIN && megaError.code == -26 ->
+                        "2段階認証が有効です。認証コードを入力して再度ログインしてください"
+                    megaError?.operation == MegaOperation.LOGIN && megaError.code == -9 ->
+                        "MEGAのメールアドレスまたはパスワードが正しくありません"
                     else -> "MEGAへのログインに失敗しました: ${error.userMessage()}"
                 }
             }
@@ -375,8 +415,17 @@ object CloudFileSyncManager {
         val previousDeviceId = prefs(appContext).getString(KEY_DEVICE_ID, null)
         val active = runtime
         runtime = null
-        scope.launch { runCatching { active?.logout() } }
-        active?.close()
+        selfNodeChangeSuppressor.disarm()
+        if (active != null) {
+            // ログアウト完了後に旧ランタイムを終了させる。実行中の同期が
+            // 使っている場合は、その終了を待ってから閉じる。
+            scope.launch {
+                syncMutex.withLock {
+                    runCatching { active.logout() }
+                    active.close()
+                }
+            }
+        }
         prefs(appContext).edit().clear().commit()
         previousDeviceId?.let { prefs(appContext).edit().putString(KEY_DEVICE_ID, it).commit() }
         CloudFileSyncWorker.cancel(appContext)
@@ -403,9 +452,9 @@ object CloudFileSyncManager {
         CloudFileSyncWorker.enqueueImmediate(appContext)
     }
 
-    /** 手動同期。失敗しても自動で数回やり直し、最終結果の文言を返す。 */
+    /** 手動同期。失敗しても自動で数回やり直し、最終結果の文言を返す。直前成功でも集約しない。 */
     suspend fun syncNow(context: Context, preferRemote: Boolean = false): String =
-        syncWithRetry(context.applicationContext, "manual", preferRemote).message
+        syncWithRetry(context.applicationContext, "manual", preferRemote, force = true).message
 
     internal suspend fun syncForBackground(context: Context): CloudSyncExecutionResult =
         syncWithRetryInProcess(context.applicationContext)
@@ -424,13 +473,14 @@ object CloudFileSyncManager {
 
     private suspend fun executeSync(
         context: Context,
-        preferRemote: Boolean
+        preferRemote: Boolean,
+        force: Boolean = false
     ): CloudSyncExecutionResult {
         val appContext = context.applicationContext
         beginSyncState()
         try {
             val result = try {
-                executeSyncLocked(appContext, preferRemote)
+                executeSyncLocked(appContext, preferRemote, force)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -465,17 +515,63 @@ object CloudFileSyncManager {
         runCatching { active?.close() }
     }
 
+    /**
+     * MEGAのノード変更通知。同期フォルダ／同期ファイルに関係する変更だけを
+     * 即時同期の契機にし、自端末アップロードの自己発火は1回だけ吸収する。
+     */
+    private fun handleMegaNodeChanges(context: Context, changedNodeNames: List<String?>?) {
+        if (!shouldReactToMegaNodeChanges(changedNodeNames, REMOTE_FOLDER_NAME, REMOTE_FILE_NAME)) {
+            Log.i(TAG, "node change ignored: not related to sync file names=$changedNodeNames")
+            return
+        }
+        if (selfNodeChangeSuppressor.consumeIfArmed(SystemClock.elapsedRealtime())) {
+            Log.i(TAG, "node change ignored: own upload echo")
+            return
+        }
+        CloudFileSyncWorker.enqueueImmediate(context.applicationContext)
+    }
+
     private suspend fun executeSyncLocked(
         appContext: Context,
-        preferRemote: Boolean
+        preferRemote: Boolean,
+        force: Boolean = false
     ): CloudSyncExecutionResult {
         return syncMutex.withLock {
+            // ソフト同期とWorkManagerの二重実行の集約判定は syncMutex 内で行う。
+            // 外で判定すると、同時開始した2実行が両方とも判定を通り、直列化後に
+            // 両方ともフル同期してしまう。成功時刻を更新しないので、集約が
+            // 繰り返されて窓が延びることはない。
+            if (!preferRemote && isConfigured(appContext)) {
+                val preferences = prefs(appContext)
+                if (shouldSkipSyncAfterRecentSuccess(
+                        nowMillis = System.currentTimeMillis(),
+                        lastSuccessAtMillis = preferences.getLong(KEY_LAST_SUCCESS_AT, 0L),
+                        localDirty = preferences.getBoolean(KEY_LOCAL_DIRTY, false),
+                        requestGeneration = CloudFileSyncWorker.currentRequestGeneration(appContext),
+                        generationAtLastSuccess = preferences.getLong(KEY_LAST_SUCCESS_GENERATION, -1L),
+                        // 起動・復帰（syncSoon）と手動同期は force で集約を回避する。
+                        // 集約が残るのはソフト同期とWorkManagerの二重実行など他経路のみ。
+                        force = force
+                    )
+                ) {
+                    Log.i(TAG, "sync skipped: already satisfied by recent success")
+                    return@withLock CloudSyncExecutionResult(
+                        CloudSyncDisposition.SUCCESS,
+                        "MEGA同期済み"
+                    )
+                }
+            }
+            // 成功時に記録する要求世代は同期開始時点のものにする。完了時点の
+            // 世代を記録すると、同期中に来たプル要求（相手端末の変更通知等）まで
+            // 「満たされた」扱いになり、直前成功の集約で取りこぼす。
+            val generationAtSyncStart = CloudFileSyncWorker.currentRequestGeneration(appContext)
             Log.i(TAG, "sync started preferRemote=$preferRemote")
             if (!isConfigured(appContext)) {
                 return@withLock syncResult(
                     appContext,
                     CloudSyncDisposition.SUCCESS,
-                    "MEGA同期は未設定です"
+                    "MEGA同期は未設定です",
+                    successGeneration = generationAtSyncStart
                 )
             }
             val mega = try {
@@ -520,7 +616,11 @@ object CloudFileSyncManager {
                 return@withLock syncResult(
                     appContext,
                     CloudSyncDisposition.PERMANENT_FAILURE,
-                    "MEGA上の同期ファイル形式を読み取れません"
+                    if (isFutureCloudEnvelope(remoteText.orEmpty())) {
+                        CLOUD_SYNC_UPDATE_REQUIRED_MESSAGE
+                    } else {
+                        "MEGA上の同期ファイル形式を読み取れません"
+                    }
                 )
             }
 
@@ -661,7 +761,8 @@ object CloudFileSyncManager {
                 return@withLock syncResult(
                     appContext,
                     CloudSyncDisposition.SUCCESS,
-                    "MEGAから同期しました"
+                    "MEGAから同期しました",
+                    successGeneration = generationAtSyncStart
                 )
             }
 
@@ -690,10 +791,18 @@ object CloudFileSyncManager {
                             .toSet(),
                     )
                 }
-                if (remote != null && isSameSyncContent(payloads.first, remote.payload)) {
+                if (remote != null && isSameSyncEnvelopeContent(
+                        localPayload = payloads.first,
+                        localSyncPayload = payloads.second,
+                        remotePayload = remote.payload,
+                        remoteSyncPayload = remote.syncPayload,
+                    )
+                ) {
                     // 内容がリモートと同一なら送らない。取り込み直後の誤dirtyや
                     // マージ結果が同一の場合に再アップロードすると、相手端末が
                     // プルして同じ理由で送り返す無限ピンポンになる。
+                    // スナップショットだけでなく syncPayload（メタ時刻・
+                    // データセット）も比較し、そちらだけ違う場合は送る。
                     val (stateStored, changedDuringCheck) = synchronized(dirtyStateLock) {
                         val latestDirtyAt = preferences.getLong(KEY_LOCAL_DIRTY_AT, 0L)
                         val changed = latestDirtyAt != dirtyAt
@@ -716,7 +825,8 @@ object CloudFileSyncManager {
                     return@withLock syncResult(
                         appContext,
                         CloudSyncDisposition.SUCCESS,
-                        "MEGA同期済み"
+                        "MEGA同期済み",
+                        successGeneration = generationAtSyncStart
                     )
                 }
                 val updatedAt = maxOf(System.currentTimeMillis(), (remote?.updatedAt ?: 0L) + 1L)
@@ -728,10 +838,19 @@ object CloudFileSyncManager {
                     payload = payloads.first,
                     syncPayload = payloads.second
                 )
+                // 自端末アップロードで発火するノード変更通知を自己発火として吸収する。
+                selfNodeChangeSuppressor.armUntil(
+                    SystemClock.elapsedRealtime() + SELF_NODE_CHANGE_SUPPRESS_IN_FLIGHT_MS
+                )
                 val uploaded = captureSyncFailure {
                     mega.uploadText(folder, REMOTE_FILE_NAME, envelope)
                 }
                 if (uploaded.isFailure) {
+                    // 吸収した通知が相手端末の変更だった場合に備え、再同期を積む。
+                    // 失敗時は自己発火通知が来ないことがあり、そのままでは取りこぼす。
+                    if (selfNodeChangeSuppressor.disarmAndWasConsumed()) {
+                        CloudFileSyncWorker.enqueueImmediate(appContext)
+                    }
                     return@withLock failureResult(
                         appContext,
                         "MEGAへのアップロードに失敗しました",
@@ -741,19 +860,32 @@ object CloudFileSyncManager {
                 val verified = captureSyncFailure {
                     val uploadedNode = mega.getChild(folder, REMOTE_FILE_NAME)
                         ?: error("アップロードした同期ファイルが見つかりません")
-                    val uploadedRemote = parseCloudRemote(mega.downloadText(uploadedNode))
-                        ?: error("アップロードした同期ファイルの検証に失敗しました")
+                    val uploadedText = mega.downloadText(uploadedNode)
+                    val uploadedRemote = parseCloudRemote(uploadedText) ?: run {
+                        if (isFutureCloudEnvelope(uploadedText)) {
+                            throw CloudSyncPermanentException(CLOUD_SYNC_UPDATE_REQUIRED_MESSAGE)
+                        }
+                        error("アップロードした同期ファイルの検証に失敗しました")
+                    }
                     check(uploadedRemote.commitId == commitId) {
                         "別端末の更新と競合したため、再同期が必要です"
                     }
                 }
                 if (verified.isFailure) {
+                    if (selfNodeChangeSuppressor.disarmAndWasConsumed()) {
+                        CloudFileSyncWorker.enqueueImmediate(appContext)
+                    }
                     return@withLock failureResult(
                         appContext,
                         "MEGAへのアップロードを確認できません",
                         verified.exceptionOrNull()
                     )
                 }
+                // 自己発火通知がまだ届いていなければ、完了直後の短い窓だけ吸収する。
+                // 既に吸収済みなら再武装しない（相手端末の変更を食わないため）。
+                selfNodeChangeSuppressor.shortenUntil(
+                    SystemClock.elapsedRealtime() + SELF_NODE_CHANGE_SUPPRESS_AFTER_UPLOAD_MS
+                )
                 val (stateStored, changedDuringUpload) = synchronized(dirtyStateLock) {
                     val latestDirtyAt = preferences.getLong(KEY_LOCAL_DIRTY_AT, 0L)
                     val changed = latestDirtyAt != dirtyAt
@@ -788,7 +920,8 @@ object CloudFileSyncManager {
                             "隔離し、既存データを保持しました）"
                     } else {
                         "MEGAへ同期しました"
-                    }
+                    },
+                    successGeneration = generationAtSyncStart
                 )
             }
 
@@ -801,7 +934,12 @@ object CloudFileSyncManager {
                     )
                 }
             }
-            syncResult(appContext, CloudSyncDisposition.SUCCESS, "MEGA同期済み")
+            syncResult(
+                appContext,
+                CloudSyncDisposition.SUCCESS,
+                "MEGA同期済み",
+                successGeneration = generationAtSyncStart
+            )
         }
     }
 
@@ -817,20 +955,35 @@ object CloudFileSyncManager {
             }
             val session = prefs(context).getString(KEY_SESSION, null)?.takeIf { it.isNotBlank() }
                 ?: throw CloudSyncPermanentException("MEGA同期は未設定です")
-            val created = captureSyncFailure {
-                MegaRuntime(context).also { api ->
-                    api.fastLogin(session)
-                    api.fetchNodes()
-                    api.observeNodeChanges {
-                        CloudFileSyncWorker.enqueueImmediate(context)
+            var createdRuntime: MegaRuntime? = null
+            val createdResult = try {
+                captureSyncFailure {
+                    MegaRuntime(context).also { api ->
+                        createdRuntime = api
+                        api.fastLogin(session)
+                        api.fetchNodes()
+                        api.observeNodeChanges { changedNodeNames ->
+                            handleMegaNodeChanges(context, changedNodeNames)
+                        }
                     }
                 }
-            }.getOrElse { error ->
+            } catch (cancelled: CancellationException) {
+                // 復元に失敗したインスタンスを残さない（再試行のたびに増えるため）。
+                createdRuntime?.close()
+                throw cancelled
+            }
+            val created = createdResult.getOrElse { error ->
+                createdRuntime?.close()
                 if (error is TimeoutCancellationException) {
                     // CancellationException のまま投げると同期全体が「キャンセル」扱いになり再試行されない。
                     throw java.io.IOException("MEGAへの接続がタイムアウトしました", error)
                 }
-                if ((error as? MegaOperationException)?.code == -15) {
+                val megaError = error as? MegaOperationException
+                // セッション復元そのものの -15/-9 はセッション無効で再ログインが要る。
+                // 復元後の fetchNodes の -9 は一時的障害として再試行に回す。
+                if (megaError?.operation == MegaOperation.SESSION_RESTORE &&
+                    (megaError.code == -15 || megaError.code == -9)
+                ) {
                     throw CloudSyncPermanentException(
                         "MEGAセッションの有効期限が切れました。再ログインしてください",
                         error
@@ -984,7 +1137,8 @@ object CloudFileSyncManager {
         val unwrapped = error.unwrapReflectionException()
         val disposition = when (unwrapped) {
             is CloudSyncPermanentException -> CloudSyncDisposition.PERMANENT_FAILURE
-            is MegaOperationException -> cloudSyncDispositionForMegaError(unwrapped.code)
+            is MegaOperationException ->
+                cloudSyncDispositionForMegaError(unwrapped.code, unwrapped.operation)
             else -> CloudSyncDisposition.RETRY
         }
         val message = if (unwrapped is CloudSyncPermanentException) {
@@ -1004,12 +1158,23 @@ object CloudFileSyncManager {
         context: Context,
         disposition: CloudSyncDisposition,
         message: String,
-        recreateRuntime: Boolean = false
+        recreateRuntime: Boolean = false,
+        successGeneration: Long? = null
     ): CloudSyncExecutionResult {
         setStatus(context, message)
         if (disposition == CloudSyncDisposition.SUCCESS) {
             val now = System.currentTimeMillis()
-            prefs(context).edit().putLong(KEY_LAST_SUCCESS_AT, now).apply()
+            // 直前成功による二重実行の集約判定用に、同期開始時点の要求世代を残す。
+            // 完了時点の世代を使うと同期中に来た要求まで満たされた扱いになる。
+            // 開始世代が不明な成功では -1 を記録して集約を無効化する（安全側）。
+            // プロセス終了後でも再確認できるよう commit する。
+            if (!prefs(context).edit()
+                    .putLong(KEY_LAST_SUCCESS_AT, now)
+                    .putLong(KEY_LAST_SUCCESS_GENERATION, successGeneration ?: -1L)
+                    .commit()
+            ) {
+                Log.w(TAG, "sync success state could not be persisted")
+            }
             lastSuccessElapsed.set(SystemClock.elapsedRealtime())
             _state.update { it.copy(lastSuccessAt = now, message = message, lastFailed = false) }
         } else {
@@ -1042,6 +1207,16 @@ private class MegaRuntime(
     private val api: Any
     private var globalListener: Any? = null
 
+    /** 終了済みか。終了後のAPI呼び出しと二重終了を防ぐ。 */
+    private val closed = AtomicBoolean(false)
+
+    /** API呼び出しと終了処理（ネイティブ破棄）を直列化する。 */
+    private val apiLock = Any()
+
+    /** 進行中のリスナ。終了時にSDK側の登録も外す（静的集合に残さない）。 */
+    private val activeRequestListeners: MutableSet<Any> = ConcurrentHashMap.newKeySet()
+    private val activeTransferListeners: MutableSet<Any> = ConcurrentHashMap.newKeySet()
+
     init {
         val cache = File(context.filesDir, "mega-sdk-cache").apply { mkdirs() }
         api = apiClass
@@ -1056,15 +1231,15 @@ private class MegaRuntime(
         } else {
             request("multiFactorAuthLogin", email, password, pin)
         }
-        result.requireOk("ログイン")
+        result.requireOk(MegaOperation.LOGIN, "ログイン")
     }
 
     suspend fun fastLogin(session: String) {
-        request("fastLogin", session).requireOk("セッション復元")
+        request("fastLogin", session).requireOk(MegaOperation.SESSION_RESTORE, "セッション復元")
     }
 
     suspend fun fetchNodes() {
-        request("fetchNodes").requireOk("ファイル一覧取得")
+        request("fetchNodes").requireOk(MegaOperation.FETCH_NODES, "ファイル一覧取得")
     }
 
     fun dumpSession(): String =
@@ -1074,7 +1249,7 @@ private class MegaRuntime(
         val root = invokeApi("getRootNode")
             ?: throw IllegalStateException("MEGAルートフォルダを取得できません")
         getChild(root, name)?.let { return it }
-        val result = request("createFolder", name, root).also { it.requireOk("同期フォルダ作成") }
+        val result = request("createFolder", name, root).also { it.requireOk(MegaOperation.CREATE_FOLDER, "同期フォルダ作成") }
         val handle = result.request?.let { invokeOn(it, "getNodeHandle") as? Number }?.toLong() ?: -1L
         if (handle != -1L) {
             invokeApi("getNodeByHandle", handle)?.let { return it }
@@ -1091,7 +1266,7 @@ private class MegaRuntime(
         val file = File(dir, fileName)
         file.writeText(text)
         try {
-            transfer("startUpload", file.absolutePath, parent, fileName, -1L, null, false, false, null).requireOk("アップロード")
+            transfer("startUpload", file.absolutePath, parent, fileName, -1L, null, false, false, null).requireOk(MegaOperation.UPLOAD, "アップロード")
         } finally {
             runCatching { file.delete() }
         }
@@ -1102,21 +1277,34 @@ private class MegaRuntime(
         val nodeName = (invokeOn(node, "getName") as? String).orEmpty().ifBlank { "scheduler-sync.json" }
         val destination = File(dir, nodeName)
         return try {
-            transfer("startDownload", node, destination.absolutePath, null, null, false, null, 5, 1).requireOk("ダウンロード")
+            transfer("startDownload", node, destination.absolutePath, null, null, false, null, 5, 1).requireOk(MegaOperation.DOWNLOAD, "ダウンロード")
             destination.readText()
         } finally {
             runCatching { dir.deleteRecursively() }
         }
     }
 
-    fun observeNodeChanges(onChanged: () -> Unit) {
+    /**
+     * ノード変更を監視する。コールバックには変更ノード名の一覧を渡す
+     * （範囲不明・ツリー全体の更新では null）。絞り込みは呼び出し側で行う。
+     */
+    fun observeNodeChanges(onChanged: (List<String?>?) -> Unit) {
         if (globalListener != null) return
         val listener = Proxy.newProxyInstance(
             globalListenerClass.classLoader,
             arrayOf(globalListenerClass)
         ) { proxy, method, args ->
             when (method.name) {
-                "onNodesUpdate" -> onChanged()
+                "onNodesUpdate" -> if (!closed.get()) {
+                    val nodeList = args?.getOrNull(1) as? List<*>
+                    onChanged(
+                        nodeList?.map { node ->
+                            node?.let {
+                                runCatching { invokeOn(it, "getName") as? String }.getOrNull()
+                            }
+                        }
+                    )
+                }
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.getOrNull(0)
                 "toString" -> "NittcMegaGlobalListener"
@@ -1128,14 +1316,64 @@ private class MegaRuntime(
     }
 
     suspend fun logout() {
-        runCatching { request("logout").requireOk("ログアウト") }
+        if (closed.get()) return
+        runCatching { request("logout").requireOk(MegaOperation.LOGOUT, "ログアウト") }
     }
 
+    /**
+     * このランタイムを終了させる。リスナ登録を外したうえで、ネイティブ側の
+     * インスタンス（通信スレッド等）も破棄する。再作成のたびに旧インスタンスを
+     * 残すと、同じキャッシュを共有するクライアントが増え続けて不安定になる。
+     * 保存済みセッションは無効化しないため、次回は fastLogin で復元できる。
+     */
     fun close() {
-        globalListener?.let { listener ->
-            runCatching { invokeApi("removeGlobalListener", listener) }
+        synchronized(apiLock) {
+            if (!closed.compareAndSet(false, true)) return
+            globalListener?.let { listener ->
+                runCatching { invokeCompatible(api, "removeGlobalListener", arrayOf(listener)) }
+            }
+            globalListener = null
+            activeRequestListeners.forEach { listener ->
+                runCatching { invokeCompatible(api, "removeRequestListener", arrayOf(listener)) }
+            }
+            activeRequestListeners.clear()
+            activeTransferListeners.forEach { listener ->
+                runCatching { invokeCompatible(api, "removeTransferListener", arrayOf(listener)) }
+            }
+            activeTransferListeners.clear()
+            terminateNativeInstance()
         }
-        globalListener = null
+    }
+
+    /**
+     * MegaApiJava には公開の破棄APIが無く、内部の SWIG MegaApi が finalize まで
+     * 生き残る。内部インスタンスの delete() を呼んで確定的に終了させる。
+     * 取得できない場合は localLogout()（セッションを無効化しないローカル終了）に落とす。
+     */
+    private fun terminateNativeInstance() {
+        val deleted = runCatching {
+            var type: Class<*>? = api.javaClass
+            var field: java.lang.reflect.Field? = null
+            while (type != null && field == null) {
+                field = runCatching { type.getDeclaredField("megaApi") }.getOrNull()
+                type = type.superclass
+            }
+            val nativeApi = field?.apply { isAccessible = true }?.get(api)
+                ?: error("MEGA内部インスタンスを取得できません")
+            nativeApi.javaClass.getDeclaredMethod("delete")
+                .apply { isAccessible = true }
+                .invoke(nativeApi)
+            true
+        }.getOrDefault(false)
+        if (!deleted) {
+            val loggedOut = runCatching {
+                invokeCompatible(api, "localLogout", emptyArray<Any?>())
+                true
+            }.getOrDefault(false)
+            if (!loggedOut) {
+                Log.w("MegaSync", "failed to terminate MEGA runtime instance")
+            }
+        }
     }
 
     private suspend fun request(methodName: String, vararg args: Any?): RequestResult =
@@ -1163,8 +1401,21 @@ private class MegaRuntime(
                 }
                 defaultReturn(method.returnType)
             }
-            invokeApi(methodName, *args, listener)
-            deferred.await()
+            activeRequestListeners.add(listener)
+            try {
+                invokeApi(methodName, *args, listener)
+                deferred.await()
+            } finally {
+                // タイムアウト時もSDK側の登録を残さない（静的集合に溜まるため）。
+                activeRequestListeners.remove(listener)
+                synchronized(apiLock) {
+                    if (!closed.get()) {
+                        runCatching {
+                            invokeCompatible(api, "removeRequestListener", arrayOf(listener))
+                        }
+                    }
+                }
+            }
         }
 
     private suspend fun transfer(methodName: String, vararg args: Any?): TransferResult =
@@ -1190,12 +1441,27 @@ private class MegaRuntime(
                 }
                 defaultReturn(method.returnType)
             }
-            invokeApi(methodName, *args, listener)
-            deferred.await()
+            activeTransferListeners.add(listener)
+            try {
+                invokeApi(methodName, *args, listener)
+                deferred.await()
+            } finally {
+                activeTransferListeners.remove(listener)
+                synchronized(apiLock) {
+                    if (!closed.get()) {
+                        runCatching {
+                            invokeCompatible(api, "removeTransferListener", arrayOf(listener))
+                        }
+                    }
+                }
+            }
         }
 
     private fun invokeApi(name: String, vararg args: Any?): Any? =
-        invokeCompatible(api, name, args)
+        synchronized(apiLock) {
+            check(!closed.get()) { "MEGAランタイムは終了済みです" }
+            invokeCompatible(api, name, args)
+        }
 
     private fun invokeOn(target: Any, name: String, vararg args: Any?): Any? =
         invokeCompatible(target, name, args)
@@ -1230,8 +1496,10 @@ private class MegaRuntime(
         val message: String?,
         val request: Any?
     ) {
-        fun requireOk(operation: String) {
-            if (code != 0) throw MegaOperationException(code, "$operation: ${message ?: "MEGA error $code"}")
+        fun requireOk(operation: MegaOperation, label: String) {
+            if (code != 0) {
+                throw MegaOperationException(code, operation, "$label: ${message ?: "MEGA error $code"}")
+            }
         }
     }
 
@@ -1239,14 +1507,17 @@ private class MegaRuntime(
         val code: Int,
         val message: String?
     ) {
-        fun requireOk(operation: String) {
-            if (code != 0) throw MegaOperationException(code, "$operation: ${message ?: "MEGA error $code"}")
+        fun requireOk(operation: MegaOperation, label: String) {
+            if (code != 0) {
+                throw MegaOperationException(code, operation, "$label: ${message ?: "MEGA error $code"}")
+            }
         }
     }
 }
 
 private class MegaOperationException(
     val code: Int,
+    val operation: MegaOperation,
     message: String
 ) : IllegalStateException(message)
 

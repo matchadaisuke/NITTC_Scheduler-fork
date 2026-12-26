@@ -481,7 +481,9 @@ class NearbySyncManager(
         // 両端末に存在するキーだけを比較し、省略を不一致として扱わない。
         return syncDatasetKeys(local, remote)
             .filter { key -> local.has(key) && remote.has(key) }
-            .all { key -> local.opt(key)?.toString() == remote.opt(key)?.toString() }
+            // 文字列比較ではキー順・配列順・空文字/欠落・発行元差だけで
+            // 不一致になるため、正規形で比較する。
+            .all { key -> isSameSyncDatasetContent(key, local.opt(key), remote.opt(key)) }
     }
 
     private fun detectNearbyConflicts(local: JSONObject, remote: JSONObject): List<SyncConflict> {
@@ -492,9 +494,9 @@ class NearbySyncManager(
         val remoteMeta = remote.getJSONObject("metadata")
         val conflicts = mutableListOf<SyncConflict>()
         commonDatasets(local, remote).forEach { key ->
-            val localContent = local.opt(key)?.toString() ?: ""
-            val remoteContent = remote.opt(key)?.toString() ?: ""
-            if (localContent == remoteContent) return@forEach
+            if (isSameSyncDatasetContent(key, local.opt(key), remote.opt(key))) {
+                return@forEach
+            }
             val localTs = localMeta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
             val remoteTs = remoteMeta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
             // 手動解決モードでは、時刻判定より安全側で「内容差分があれば競合」にする。

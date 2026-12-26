@@ -42,6 +42,18 @@ class SchedulerRepository(
     private val dao: SchedulerDao = db.schedulerDao()
     private val dataTransfer = SchedulerDataTransfer(this, db)
 
+    /**
+     * settings への書き込みは内容が実際に変わった場合のみ行う。
+     * 同一内容の upsert でも Room の無効化通知が発火し、同期の誤 dirty
+     * （dirtyAt 前進）になるため（[changedDayTypeRows] の説明参照）。
+     * 実際に書いた場合のみ true。
+     */
+    private suspend fun upsertSettingsIfChanged(settings: SettingsEntity): Boolean {
+        if (dao.getSettings() == settings) return false
+        dao.upsertSettings(settings)
+        return true
+    }
+
     companion object {
         private const val MAX_FUTURE_META_DRIFT_MS = 5 * 60 * 1000L
         const val DATASET_TASKS = "tasks"
@@ -131,11 +143,7 @@ class SchedulerRepository(
 
     suspend fun initialize(today: LocalDate = LocalDate.now()) {
         db.withTransaction {
-            var settings = dao.getSettings()
-            if (settings == null) {
-                settings = defaultSettings(today)
-                dao.upsertSettings(settings)
-            }
+            var settings = dao.getSettings() ?: defaultSettings(today)
             val normalizedActiveYear = settings.activeAcademicYear.takeIf { it > 0 }
                 ?: academicYearForDate(settings.termStart)
             if (normalizedActiveYear != settings.activeAcademicYear) {
@@ -164,7 +172,7 @@ class SchedulerRepository(
             ) {
                 settings = settings.copy(enableAbTimetable = true, enableExamTimetable = true)
             }
-            dao.upsertSettings(settings)
+            upsertSettingsIfChanged(settings)
             if (ensureLessonRows(settings.activeAcademicYear, TimetableTerm.entries.toSet())) {
                 touchSyncDatasetMeta(
                     *TimetableTerm.entries.map {
@@ -178,16 +186,11 @@ class SchedulerRepository(
 
     suspend fun refreshAcademicYear(today: LocalDate = LocalDate.now()): Boolean =
         db.withTransaction {
-            var settings = dao.getSettings()
-            if (settings == null) {
-                settings = defaultSettings(today)
-                dao.upsertSettings(settings)
-            }
+            var settings = dao.getSettings() ?: defaultSettings(today)
             val normalizedActiveYear = settings.activeAcademicYear.takeIf { it > 0 }
                 ?: academicYearForDate(settings.termStart)
             if (normalizedActiveYear != settings.activeAcademicYear) {
                 settings = settings.copy(activeAcademicYear = normalizedActiveYear)
-                dao.upsertSettings(settings)
             }
             val advanced = shouldAdvanceAcademicYear(settings.activeAcademicYear, today)
             if (advanced) {
@@ -197,21 +200,22 @@ class SchedulerRepository(
                     termStart = academicYearStart(academicYear),
                     termEnd = academicYearEnd(academicYear)
                 )
-                dao.upsertSettings(settings)
             }
+            // 復帰のたびに呼ばれるため、無変化なら settings も day_types も書かない。
+            upsertSettingsIfChanged(settings)
             val rowsChanged = ensureLessonRows(
                 settings.activeAcademicYear,
                 TimetableTerm.entries.toSet()
             )
-            syncDayTypes()
-            if (advanced || rowsChanged) {
+            val dayTypesChanged = syncDayTypes()
+            if (advanced || dayTypesChanged) {
                 touchSyncDatasetMeta(DATASET_DAY_TYPES)
-                if (rowsChanged) touchSyncDatasetMeta(
-                    *TimetableTerm.entries.map {
-                        LessonSyncPartition(settings.activeAcademicYear, it).datasetKey
-                    }.toTypedArray()
-                )
             }
+            if (rowsChanged) touchSyncDatasetMeta(
+                *TimetableTerm.entries.map {
+                    LessonSyncPartition(settings.activeAcademicYear, it).datasetKey
+                }.toTypedArray()
+            )
             advanced
         }
 
@@ -233,7 +237,7 @@ class SchedulerRepository(
         }
 
         ensureLessonRows(academicYear, TimetableTerm.entries.toSet())
-        dao.upsertSettings(settings.copy(pendingLegacyTimetableYear = null))
+        upsertSettingsIfChanged(settings.copy(pendingLegacyTimetableYear = null))
         touchSyncDatasetMeta(
             LessonSyncPartition(academicYear, TimetableTerm.FIRST).datasetKey,
             LessonSyncPartition(academicYear, TimetableTerm.SECOND).datasetKey
@@ -255,20 +259,20 @@ class SchedulerRepository(
                 settings = settings.copy(
                     activeAcademicYear = academicYearForDate(settings.termStart)
                 )
-                dao.upsertSettings(settings)
+                upsertSettingsIfChanged(settings)
             }
             val targetAcademicYear = settings.activeAcademicYear + 1
             val rowsChanged = ensureLessonRows(
                 targetAcademicYear,
                 setOf(TimetableTerm.FIRST)
             )
-            syncDayTypes()
+            val dayTypesChanged = syncDayTypes()
             if (rowsChanged) {
                 touchSyncDatasetMeta(
-                    LessonSyncPartition(targetAcademicYear, TimetableTerm.FIRST).datasetKey,
-                    DATASET_DAY_TYPES
+                    LessonSyncPartition(targetAcademicYear, TimetableTerm.FIRST).datasetKey
                 )
             }
+            if (dayTypesChanged) touchSyncDatasetMeta(DATASET_DAY_TYPES)
             rowsChanged
         }
     }
@@ -289,14 +293,16 @@ class SchedulerRepository(
             if (current.activeAcademicYear != activeAcademicYear) {
                 current = current.copy(activeAcademicYear = activeAcademicYear)
             }
-            dao.upsertSettings(
+            val settingsChanged = upsertSettingsIfChanged(
                 current.copy(
                     termStart = normalizedStart,
                     termEnd = normalizedEnd
                 )
             )
-            syncDayTypes()
-            touchSyncDatasetMeta(DATASET_DAY_TYPES)
+            val dayTypesChanged = syncDayTypes()
+            if (settingsChanged || dayTypesChanged) {
+                touchSyncDatasetMeta(DATASET_DAY_TYPES)
+            }
             true
         }
     }
@@ -317,7 +323,7 @@ class SchedulerRepository(
     ) {
         db.withTransaction {
             val current = dao.getSettings() ?: return@withTransaction
-            dao.upsertSettings(
+            val settingsChanged = upsertSettingsIfChanged(
                 current.copy(
                     periodsPerDay = periodsPerDay,
                     periodDurationMin = periodDurationMin,
@@ -335,8 +341,10 @@ class SchedulerRepository(
                     departureMinute = departureMinute
                 )
             )
-            ensureLessonRows()
-            touchSyncDatasetMeta(DATASET_LESSONS)
+            val rowsChanged = ensureLessonRows()
+            if (settingsChanged || rowsChanged) {
+                touchSyncDatasetMeta(DATASET_LESSONS)
+            }
         }
     }
 
@@ -344,7 +352,7 @@ class SchedulerRepository(
         db.withTransaction {
             val current = requireNotNull(dao.getSettings())
             check(!current.initialSetupCompleted)
-            dao.upsertSettings(draft.applyTo(current))
+            upsertSettingsIfChanged(draft.applyTo(current))
             ensureLessonRows()
             syncDayTypes()
             touchSyncDatasetMeta(DATASET_LESSONS, DATASET_DAY_TYPES)
@@ -354,21 +362,21 @@ class SchedulerRepository(
     suspend fun toggleAbTimetable(enabled: Boolean) {
         db.withTransaction {
             val current = dao.getSettings() ?: return@withTransaction
-            dao.upsertSettings(current.copy(enableAbTimetable = enabled))
+            upsertSettingsIfChanged(current.copy(enableAbTimetable = enabled))
         }
     }
 
     suspend fun toggleExamTimetable(enabled: Boolean) {
         db.withTransaction {
             val current = dao.getSettings() ?: return@withTransaction
-            dao.upsertSettings(current.copy(enableExamTimetable = enabled))
+            upsertSettingsIfChanged(current.copy(enableExamTimetable = enabled))
         }
     }
 
     suspend fun toggleSemesterTimetables(enabled: Boolean) {
         db.withTransaction {
             val current = dao.getSettings() ?: return@withTransaction
-            dao.upsertSettings(current.copy(enableSemesterTimetables = enabled))
+            upsertSettingsIfChanged(current.copy(enableSemesterTimetables = enabled))
             ensureLessonRows()
         }
     }
@@ -377,20 +385,24 @@ class SchedulerRepository(
         require(jp.linkserver.nittcsc.logic.validSecondTermStart(month, day))
         db.withTransaction {
             val current = dao.getSettings() ?: return@withTransaction
-            dao.upsertSettings(current.copy(secondTermStartMonth = month, secondTermStartDay = day))
-            syncDayTypes()
-            touchSyncDatasetMeta(DATASET_DAY_TYPES)
+            val settingsChanged = upsertSettingsIfChanged(
+                current.copy(secondTermStartMonth = month, secondTermStartDay = day)
+            )
+            val dayTypesChanged = syncDayTypes()
+            if (settingsChanged || dayTypesChanged) {
+                touchSyncDatasetMeta(DATASET_DAY_TYPES)
+            }
         }
     }
 
     suspend fun toggleLocalAi(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(enableLocalAi = enabled))
+        upsertSettingsIfChanged(current.copy(enableLocalAi = enabled))
     }
 
     suspend fun toggleNaturalLanguageTaskAdd(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(
+        upsertSettingsIfChanged(
             current.copy(
                 enableNaturalLanguageTaskAdd =
                     enabled && InternalFeatureFlags.NATURAL_LANGUAGE_TASK_ADD
@@ -411,7 +423,7 @@ class SchedulerRepository(
     ) {
         val current = dao.getSettings() ?: return
         val normalizedPeriods = periodsPerDay.coerceIn(1, 12)
-        dao.upsertSettings(
+        upsertSettingsIfChanged(
             current.copy(
                 examPeriodsPerDay = normalizedPeriods,
                 examPeriodDurationMin = periodDurationMin.coerceIn(10, 180),
@@ -431,15 +443,12 @@ class SchedulerRepository(
         lessons: List<ExamLessonEntity>
     ) {
         db.withTransaction {
-            dao.upsertExamDaySchedule(schedule)
-            dao.deleteExamLessonsForDate(schedule.date)
             val normalizedLessons = lessons
                 .filter { it.date == schedule.date }
                 .sortedBy { it.slotIndex }
-            if (normalizedLessons.isNotEmpty()) {
-                dao.upsertExamLessons(normalizedLessons)
+            if (saveExamSchedulesDiff(listOf(schedule), normalizedLessons)) {
+                touchSyncDatasetMeta(DATASET_EXAM_TIMETABLES)
             }
-            touchSyncDatasetMeta(DATASET_EXAM_TIMETABLES)
         }
     }
 
@@ -449,19 +458,60 @@ class SchedulerRepository(
     ) {
         if (schedules.isEmpty()) return
         db.withTransaction {
-            schedules.forEach { schedule ->
-                dao.upsertExamDaySchedule(schedule)
-                dao.deleteExamLessonsForDate(schedule.date)
-            }
             val targetDates = schedules.map { it.date }.toSet()
             val normalizedLessons = lessons
                 .filter { it.date in targetDates }
                 .sortedWith(compareBy<ExamLessonEntity> { it.date }.thenBy { it.slotIndex })
-            if (normalizedLessons.isNotEmpty()) {
-                dao.upsertExamLessons(normalizedLessons)
+            if (saveExamSchedulesDiff(schedules, normalizedLessons)) {
+                touchSyncDatasetMeta(DATASET_EXAM_TIMETABLES)
             }
-            touchSyncDatasetMeta(DATASET_EXAM_TIMETABLES)
         }
+    }
+
+    /**
+     * 試験日程・試験授業を差分だけ書く（全消し＋再投入は同一内容でも
+     * 無効化通知が発火し誤 dirty になる）。対象日について、希望に無い
+     * 既存の試験授業は削除する。実際に書いた場合のみ true。
+     * updatedAt だけの差は内容の変化とみなさない。
+     */
+    private suspend fun saveExamSchedulesDiff(
+        schedules: List<ExamDayScheduleEntity>,
+        lessons: List<ExamLessonEntity>
+    ): Boolean {
+        var changed = false
+        val existingSchedules = dao.getExamDaySchedulesOnce().associateBy { it.date }
+        for (schedule in schedules) {
+            val existing = existingSchedules[schedule.date]
+            if (existing == null || !existing.sameContentAs(schedule)) {
+                dao.upsertExamDaySchedule(schedule)
+                changed = true
+            }
+        }
+        val targetDates = schedules.map { it.date }.toSet()
+        val existingLessons = dao.getExamLessonsOnce()
+            .filter { it.date in targetDates }
+            .associateBy { it.date to it.slotIndex }
+        val desiredKeys = lessons.mapTo(mutableSetOf()) { it.date to it.slotIndex }
+        // 希望に無い既存行は日単位で消し、残す行は後段の差分 upsert で戻す。
+        // ただし消す行が無い日は触らない（同一内容の再保存で書かないため）。
+        val datesWithRemovedLessons = existingLessons.keys
+            .filter { it !in desiredKeys }
+            .mapTo(mutableSetOf()) { it.first }
+        for (date in datesWithRemovedLessons) {
+            dao.deleteExamLessonsForDate(date)
+            changed = true
+        }
+        val lessonsToWrite = changedRows(
+            existingByKey = existingLessons.filterKeys { it.first !in datesWithRemovedLessons },
+            desired = lessons,
+            key = { it.date to it.slotIndex },
+            sameContent = { existing, desired -> existing.sameContentAs(desired) }
+        )
+        if (lessonsToWrite.isNotEmpty()) {
+            dao.upsertExamLessons(lessonsToWrite)
+            changed = true
+        }
+        return changed
     }
 
     suspend fun updateExamLessonMemo(date: LocalDate, slotIndex: Int, text: String) {
@@ -483,20 +533,23 @@ class SchedulerRepository(
 
     suspend fun deleteExamDaySchedule(date: LocalDate) {
         db.withTransaction {
-            dao.deleteExamLessonsForDate(date)
-            dao.deleteExamDaySchedule(date)
+            val hasSchedule = dao.getExamDaySchedule(date) != null
+            val hasLessons = dao.getExamLessonsForDate(date).isNotEmpty()
+            if (!hasSchedule && !hasLessons) return@withTransaction
+            if (hasLessons) dao.deleteExamLessonsForDate(date)
+            if (hasSchedule) dao.deleteExamDaySchedule(date)
             touchSyncDatasetMeta(DATASET_EXAM_TIMETABLES)
         }
     }
 
     suspend fun toggleDrawerNavigation(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(useDrawerNavigation = enabled))
+        upsertSettingsIfChanged(current.copy(useDrawerNavigation = enabled))
     }
 
     suspend fun toggleShowSyncButton(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(showSyncButton = enabled))
+        upsertSettingsIfChanged(current.copy(showSyncButton = enabled))
     }
 
     suspend fun updateUiDesignMode(mode: UiDesignMode) {
@@ -515,19 +568,19 @@ class SchedulerRepository(
 
     suspend fun toggleAddTasksToCalendar(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(addTasksToCalendar = enabled))
+        upsertSettingsIfChanged(current.copy(addTasksToCalendar = enabled))
     }
 
     suspend fun toggleSyncLessonsToCalendar(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(syncLessonsToCalendar = enabled))
+        upsertSettingsIfChanged(current.copy(syncLessonsToCalendar = enabled))
     }
 
     suspend fun enableSyncLessonsToCalendar(start: LocalDate, end: LocalDate) {
         val current = dao.getSettings() ?: return
         val normalizedStart = minOf(start, end)
         val normalizedEnd = maxOf(start, end)
-        dao.upsertSettings(
+        upsertSettingsIfChanged(
             current.copy(
                 syncLessonsToCalendar = true,
                 lessonCalendarSyncStart = normalizedStart,
@@ -540,7 +593,7 @@ class SchedulerRepository(
         val current = dao.getSettings() ?: return
         val normalizedStart = minOf(start, end)
         val normalizedEnd = maxOf(start, end)
-        dao.upsertSettings(
+        upsertSettingsIfChanged(
             current.copy(
                 lessonCalendarSyncStart = normalizedStart,
                 lessonCalendarSyncEnd = normalizedEnd
@@ -550,32 +603,32 @@ class SchedulerRepository(
 
     suspend fun toggleCurrentTimeMarker(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(showCurrentTimeMarker = enabled))
+        upsertSettingsIfChanged(current.copy(showCurrentTimeMarker = enabled))
     }
 
     suspend fun toggleUnifyTaskPlanView(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(unifyTaskPlanView = enabled))
+        upsertSettingsIfChanged(current.copy(unifyTaskPlanView = enabled))
     }
 
     suspend fun toggleShowWeekdayOnDates(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(showWeekdayOnDates = enabled))
+        upsertSettingsIfChanged(current.copy(showWeekdayOnDates = enabled))
     }
 
     suspend fun toggleTlsSync(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(enableTlsSync = enabled))
+        upsertSettingsIfChanged(current.copy(enableTlsSync = enabled))
     }
 
     suspend fun toggleAdvancedTimeSettingsUi(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(useAdvancedTimeSettingsUi = enabled))
+        upsertSettingsIfChanged(current.copy(useAdvancedTimeSettingsUi = enabled))
     }
 
     suspend fun toggleLessonStartNotifications(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(lessonStartNotificationEnabled = enabled))
+        upsertSettingsIfChanged(current.copy(lessonStartNotificationEnabled = enabled))
     }
 
     suspend fun updateLessonStartNotificationMinutesBefore(minutesBefore: Int) {
@@ -585,7 +638,7 @@ class SchedulerRepository(
         val starts = config.startTriggers.toMutableList().also { list ->
             if (list.isNotEmpty()) list[0] = list[0].copy(minutesBefore = normalized)
         }
-        dao.upsertSettings(
+        upsertSettingsIfChanged(
             current.copy(
                 lessonStartNotificationMinutesBefore = normalized,
                 lessonNotificationConfigJson = encodeLessonNotificationCustomization(
@@ -597,19 +650,31 @@ class SchedulerRepository(
 
     suspend fun toggleSaturdayClasses(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(enableSaturdayClasses = enabled))
+        val settingsChanged =
+            upsertSettingsIfChanged(current.copy(enableSaturdayClasses = enabled))
+        var saturdaysChanged = false
         if (enabled) {
-            var date = current.termStart
-            while (!date.isAfter(current.termEnd)) {
-                if (date.dayOfWeek == DayOfWeek.SATURDAY) {
-                    dao.upsertDayType(DayTypeEntity(date = date, dayType = DayType.A))
+            val existing = dao.getDayTypesOnce().associateBy { it.date }
+            val desired = buildList {
+                var date = current.termStart
+                while (!date.isAfter(current.termEnd)) {
+                    if (date.dayOfWeek == DayOfWeek.SATURDAY) {
+                        add(DayTypeEntity(date = date, dayType = DayType.A))
+                    }
+                    date = date.plusDays(1)
                 }
-                date = date.plusDays(1)
+            }
+            val changed = changedDayTypeRows(existing, desired)
+            if (changed.isNotEmpty()) {
+                dao.upsertDayTypes(changed)
+                saturdaysChanged = true
             }
         }
         ensureLessonRows()
-        syncDayTypes()
-        touchSyncDatasetMeta(DATASET_DAY_TYPES)
+        val dayTypesChanged = syncDayTypes()
+        if (settingsChanged || saturdaysChanged || dayTypesChanged) {
+            touchSyncDatasetMeta(DATASET_DAY_TYPES)
+        }
     }
 
     suspend fun saveSchedulePreset(name: String) {
@@ -630,12 +695,12 @@ class SchedulerRepository(
         } else {
             return
         }
-        dao.upsertSettings(current.copy(schedulePresetsJson = encodeSchedulePresets(presets)))
+        upsertSettingsIfChanged(current.copy(schedulePresetsJson = encodeSchedulePresets(presets)))
     }
 
     suspend fun deleteSchedulePreset(id: String) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(
+        upsertSettingsIfChanged(
             current.copy(
                 schedulePresetsJson = encodeSchedulePresets(current.schedulePresets().filterNot { it.id == id })
             )
@@ -657,7 +722,7 @@ class SchedulerRepository(
                 else -> preset
             }
         }
-        dao.upsertSettings(current.copy(schedulePresetsJson = encodeSchedulePresets(presets)))
+        upsertSettingsIfChanged(current.copy(schedulePresetsJson = encodeSchedulePresets(presets)))
     }
 
     /** 実際に設定を変更した場合のみ true（自動切替の再適用・通知再登録の空回り防止）。 */
@@ -687,7 +752,7 @@ class SchedulerRepository(
             current.departureHour == preset.departureHour &&
             current.departureMinute == preset.departureMinute
         ) return false
-        dao.upsertSettings(
+        upsertSettingsIfChanged(
             current.copy(
                 periodsPerDay = preset.periodsPerDay,
                 periodDurationMin = preset.periodDurationMin,
@@ -719,7 +784,7 @@ class SchedulerRepository(
                 ?: LessonNotificationCustomization.defaults(current.lessonStartNotificationMinutesBefore).endTriggers[index]
         }
         val normalized = config.copy(startTriggers = normalizedStarts, endTriggers = normalizedEnds)
-        dao.upsertSettings(
+        upsertSettingsIfChanged(
             current.copy(
                 lessonStartNotificationMinutesBefore = normalizedStarts.first().minutesBefore.coerceIn(0, 360),
                 lessonNotificationConfigJson = encodeLessonNotificationCustomization(normalized)
@@ -729,17 +794,17 @@ class SchedulerRepository(
 
     suspend fun toggleLessonStartNotificationLiveUpdates(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(lessonStartNotificationLiveUpdatesEnabled = enabled))
+        upsertSettingsIfChanged(current.copy(lessonStartNotificationLiveUpdatesEnabled = enabled))
     }
 
     suspend fun toggleLessonStartNotificationProgressCountsDown(enabled: Boolean) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(lessonStartNotificationProgressCountsDown = enabled))
+        upsertSettingsIfChanged(current.copy(lessonStartNotificationProgressCountsDown = enabled))
     }
 
     suspend fun updateLessonStartNotificationLiveUpdateEarlyMinutes(minutes: Int) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(
+        upsertSettingsIfChanged(
             current.copy(
                 lessonStartNotificationLiveUpdateEarlyMinutes = minutes.coerceIn(0, 5)
             )
@@ -748,7 +813,7 @@ class SchedulerRepository(
 
     suspend fun updateLessonStartNotificationChipMode(mode: LessonStartNotificationChipMode) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(lessonStartNotificationChipMode = mode))
+        upsertSettingsIfChanged(current.copy(lessonStartNotificationChipMode = mode))
     }
 
     suspend fun upsertLessonNotificationExclusion(
@@ -758,22 +823,23 @@ class SchedulerRepository(
     ) {
         val normalizedSubject = subject.trim()
         if (normalizedSubject.isBlank()) return
-        dao.upsertLessonNotificationExclusion(
-            LessonNotificationExclusionEntity(
-                subject = normalizedSubject,
-                teacher = teacher?.trim()?.takeIf { it.isNotEmpty() },
-                matchTeacher = matchTeacher && !teacher.isNullOrBlank()
-            )
+        val desired = LessonNotificationExclusionEntity(
+            subject = normalizedSubject,
+            teacher = teacher?.trim()?.takeIf { it.isNotEmpty() },
+            matchTeacher = matchTeacher && !teacher.isNullOrBlank()
         )
+        if (dao.getLessonNotificationExclusionsOnce().any { it.sameContentAs(desired) }) return
+        dao.upsertLessonNotificationExclusion(desired)
     }
 
     suspend fun deleteLessonNotificationExclusion(exclusionId: Long) {
+        if (dao.getLessonNotificationExclusionsOnce().none { it.id == exclusionId }) return
         dao.deleteLessonNotificationExclusion(exclusionId)
     }
 
     suspend fun updateHfToken(token: String?) {
         val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(hfToken = token))
+        upsertSettingsIfChanged(current.copy(hfToken = token))
     }
 
     suspend fun toggleDayType(date: LocalDate) {
@@ -801,15 +867,15 @@ class SchedulerRepository(
     suspend fun upsertDayType(date: LocalDate, dayType: DayType) {
         db.withTransaction {
             val existing = dao.getDayType(date)
-            dao.upsertDayType(
-                DayTypeEntity(
-                    date = date,
-                    dayType = dayType,
-                    overrideLessonDayOfWeek = existing?.overrideLessonDayOfWeek,
-                    overrideLessonDayType = existing?.overrideLessonDayType,
-                    holidaySpecialLabel = if (dayType == DayType.HOLIDAY) existing?.holidaySpecialLabel else null
-                )
+            val desired = DayTypeEntity(
+                date = date,
+                dayType = dayType,
+                overrideLessonDayOfWeek = existing?.overrideLessonDayOfWeek,
+                overrideLessonDayType = existing?.overrideLessonDayType,
+                holidaySpecialLabel = if (dayType == DayType.HOLIDAY) existing?.holidaySpecialLabel else null
             )
+            if (existing == desired) return@withTransaction
+            dao.upsertDayType(desired)
             touchSyncDatasetMeta(DATASET_DAY_TYPES)
         }
     }
@@ -826,8 +892,9 @@ class SchedulerRepository(
                     holidaySpecialLabel = if (dayType == DayType.HOLIDAY) existing[date]?.holidaySpecialLabel else null
                 )
             }
-            if (entities.isNotEmpty()) {
-                dao.upsertDayTypes(entities)
+            val changed = changedDayTypeRows(existing, entities)
+            if (changed.isNotEmpty()) {
+                dao.upsertDayTypes(changed)
                 touchSyncDatasetMeta(DATASET_DAY_TYPES)
             }
         }
@@ -849,25 +916,25 @@ class SchedulerRepository(
             }
             val shouldClearOverride = dayOfWeek == date.dayOfWeek.value && dayType == currentDayType
 
-            dao.upsertDayType(
-                if (shouldClearOverride) {
-                    DayTypeEntity(
-                        date = date,
-                        dayType = currentDayType,
-                        overrideLessonDayOfWeek = null,
-                        overrideLessonDayType = null,
-                        holidaySpecialLabel = if (currentDayType == DayType.HOLIDAY) existing?.holidaySpecialLabel else null
-                    )
-                } else {
-                    DayTypeEntity(
-                        date = date,
-                        dayType = dayType,
-                        overrideLessonDayOfWeek = dayOfWeek,
-                        overrideLessonDayType = dayType,
-                        holidaySpecialLabel = if (dayType == DayType.HOLIDAY) existing?.holidaySpecialLabel else null
-                    )
-                }
-            )
+            val desired = if (shouldClearOverride) {
+                DayTypeEntity(
+                    date = date,
+                    dayType = currentDayType,
+                    overrideLessonDayOfWeek = null,
+                    overrideLessonDayType = null,
+                    holidaySpecialLabel = if (currentDayType == DayType.HOLIDAY) existing?.holidaySpecialLabel else null
+                )
+            } else {
+                DayTypeEntity(
+                    date = date,
+                    dayType = dayType,
+                    overrideLessonDayOfWeek = dayOfWeek,
+                    overrideLessonDayType = dayType,
+                    holidaySpecialLabel = if (dayType == DayType.HOLIDAY) existing?.holidaySpecialLabel else null
+                )
+            }
+            if (existing == desired) return@withTransaction
+            dao.upsertDayType(desired)
             touchSyncDatasetMeta(DATASET_DAY_TYPES)
         }
     }
@@ -876,18 +943,18 @@ class SchedulerRepository(
         db.withTransaction {
             val existing = dao.getDayType(date)
             if (existing == null && label == null) return@withTransaction
-            dao.upsertDayType(
-                if (label == null) {
-                    requireNotNull(existing).copy(holidaySpecialLabel = null)
-                } else {
-                    (existing ?: DayTypeEntity(date = date, dayType = DayType.HOLIDAY)).copy(
-                        dayType = DayType.HOLIDAY,
-                        overrideLessonDayOfWeek = null,
-                        overrideLessonDayType = null,
-                        holidaySpecialLabel = label
-                    )
-                }
-            )
+            val desired = if (label == null) {
+                requireNotNull(existing).copy(holidaySpecialLabel = null)
+            } else {
+                (existing ?: DayTypeEntity(date = date, dayType = DayType.HOLIDAY)).copy(
+                    dayType = DayType.HOLIDAY,
+                    overrideLessonDayOfWeek = null,
+                    overrideLessonDayType = null,
+                    holidaySpecialLabel = label
+                )
+            }
+            if (existing == desired) return@withTransaction
+            dao.upsertDayType(desired)
             touchSyncDatasetMeta(DATASET_DAY_TYPES)
         }
     }
@@ -895,18 +962,20 @@ class SchedulerRepository(
     suspend fun clearLessonOverride(date: LocalDate) {
         db.withTransaction {
             val existing = dao.getDayType(date) ?: return@withTransaction
-            dao.upsertDayType(
-                existing.copy(
-                    overrideLessonDayOfWeek = null,
-                    overrideLessonDayType = null
-                )
+            val desired = existing.copy(
+                overrideLessonDayOfWeek = null,
+                overrideLessonDayType = null
             )
+            if (existing == desired) return@withTransaction
+            dao.upsertDayType(desired)
             touchSyncDatasetMeta(DATASET_DAY_TYPES)
         }
     }
 
     suspend fun setLessonCancelled(date: LocalDate, slotIndex: Int, cancelled: Boolean) {
         db.withTransaction {
+            val existing = dao.getCancelledLesson(date, slotIndex)
+            if (cancelled == (existing != null)) return@withTransaction
             if (cancelled) {
                 dao.upsertCancelledLesson(CancelledLessonEntity(date = date, slotIndex = slotIndex))
             } else {
@@ -924,21 +993,23 @@ class SchedulerRepository(
         location: String?
     ) {
         db.withTransaction {
-            dao.upsertChangedLesson(
-                ChangedLessonEntity(
-                    date = date,
-                    slotIndex = slotIndex,
-                    subject = subject.trim(),
-                    teacher = teacher.trim(),
-                    location = location?.trim()?.takeIf { it.isNotEmpty() }
-                )
+            val desired = ChangedLessonEntity(
+                date = date,
+                slotIndex = slotIndex,
+                subject = subject.trim(),
+                teacher = teacher.trim(),
+                location = location?.trim()?.takeIf { it.isNotEmpty() }
             )
+            val existing = dao.getChangedLesson(date, slotIndex)
+            if (existing != null && existing.sameContentAs(desired)) return@withTransaction
+            dao.upsertChangedLesson(desired)
             touchSyncDatasetMeta(DATASET_CHANGED_LESSONS)
         }
     }
 
     suspend fun deleteChangedLesson(date: LocalDate, slotIndex: Int) {
         db.withTransaction {
+            if (dao.getChangedLesson(date, slotIndex) == null) return@withTransaction
             dao.deleteChangedLesson(date, slotIndex)
             touchSyncDatasetMeta(DATASET_CHANGED_LESSONS)
         }
@@ -947,9 +1018,12 @@ class SchedulerRepository(
     suspend fun upsertLessonNote(date: LocalDate, slotIndex: Int, text: String) {
         val trimmed = text.trim()
         db.withTransaction {
+            val existing = dao.getLessonNote(date, slotIndex)
             if (trimmed.isBlank()) {
+                if (existing == null) return@withTransaction
                 dao.deleteLessonNote(date, slotIndex)
             } else {
+                if (existing?.text == trimmed) return@withTransaction
                 dao.upsertLessonNote(
                     LessonNoteEntity(
                         date = date,
@@ -965,6 +1039,7 @@ class SchedulerRepository(
 
     suspend fun deleteLessonNote(date: LocalDate, slotIndex: Int) {
         db.withTransaction {
+            if (dao.getLessonNote(date, slotIndex) == null) return@withTransaction
             dao.deleteLessonNote(date, slotIndex)
             touchSyncDatasetMeta(DATASET_LESSON_NOTES)
         }
@@ -974,24 +1049,32 @@ class SchedulerRepository(
         db.withTransaction {
             val correctedStart = minOf(startDate, endDate)
             val correctedEnd = maxOf(startDate, endDate)
-            dao.upsertLongBreak(
-                LongBreakEntity(
-                    id = id ?: 0,
-                    name = name,
-                    startDate = correctedStart,
-                    endDate = correctedEnd
-                )
+            val desired = LongBreakEntity(
+                id = id ?: 0,
+                name = name,
+                startDate = correctedStart,
+                endDate = correctedEnd
             )
-            syncDayTypes()
-            touchSyncDatasetMeta(DATASET_LONG_BREAKS, DATASET_DAY_TYPES)
+            val existing = if (desired.id != 0L) {
+                dao.getLongBreaksOnce().firstOrNull { it.id == desired.id }
+            } else {
+                null
+            }
+            if (existing == desired) return@withTransaction
+            dao.upsertLongBreak(desired)
+            val dayTypesChanged = syncDayTypes()
+            touchSyncDatasetMeta(DATASET_LONG_BREAKS)
+            if (dayTypesChanged) touchSyncDatasetMeta(DATASET_DAY_TYPES)
         }
     }
 
     suspend fun deleteLongBreak(longBreak: LongBreakEntity) {
         db.withTransaction {
+            if (dao.getLongBreaksOnce().none { it.id == longBreak.id }) return@withTransaction
             dao.deleteLongBreak(longBreak)
-            syncDayTypes()
-            touchSyncDatasetMeta(DATASET_LONG_BREAKS, DATASET_DAY_TYPES)
+            val dayTypesChanged = syncDayTypes()
+            touchSyncDatasetMeta(DATASET_LONG_BREAKS)
+            if (dayTypesChanged) touchSyncDatasetMeta(DATASET_DAY_TYPES)
         }
     }
 
@@ -1008,11 +1091,15 @@ class SchedulerRepository(
             if (dao.getSettings()?.enableAbTimetable == false &&
                 existing?.mode == LessonMode.ALTERNATING && draft.mode == LessonMode.WEEKLY
             ) {
-                dao.upsertLesson(existing.copy(
-                    aSubject = draft.weeklySubject.trim(), aTeacher = draft.weeklyTeacher.trim(),
+                val desired = existing.copy(
+                    aSubject = draft.weeklySubject.trim(),
+                    aTeacher = draft.weeklyTeacher.trim(),
                     aLocation = draft.weeklyLocation.trim().takeIf { it.isNotEmpty() }
-                ))
-                touchSyncDatasetMeta(LessonSyncPartition(academicYear, timetableTerm).datasetKey)
+                )
+                if (desired != existing) {
+                    dao.upsertLesson(desired)
+                    touchSyncDatasetMeta(LessonSyncPartition(academicYear, timetableTerm).datasetKey)
+                }
                 return@withTransaction
             }
             val weeklySubject = draft.weeklySubject.trim()
@@ -1024,31 +1111,36 @@ class SchedulerRepository(
             val bSubject = draft.bSubject.trim()
             val bTeacher = draft.bTeacher.trim()
             val bLocation = draft.bLocation.trim().takeIf { it.isNotEmpty() }
-            dao.upsertLesson(
-                LessonEntity(
-                    id = existing?.id ?: 0,
-                    academicYear = academicYear,
-                    timetableTerm = timetableTerm,
-                    dayOfWeek = dayOfWeek,
-                    slotIndex = slotIndex,
-                    mode = draft.mode,
-                    weeklySubject = if (draft.mode == LessonMode.WEEKLY) weeklySubject else "",
-                    weeklyTeacher = if (draft.mode == LessonMode.WEEKLY) weeklyTeacher else "",
-                    weeklyLocation = if (draft.mode == LessonMode.WEEKLY) weeklyLocation else null,
-                    aSubject = if (draft.mode == LessonMode.ALTERNATING) aSubject else "",
-                    aTeacher = if (draft.mode == LessonMode.ALTERNATING) aTeacher else "",
-                    aLocation = if (draft.mode == LessonMode.ALTERNATING) aLocation else null,
-                    bSubject = if (draft.mode == LessonMode.ALTERNATING) bSubject else "",
-                    bTeacher = if (draft.mode == LessonMode.ALTERNATING) bTeacher else "",
-                    bLocation = if (draft.mode == LessonMode.ALTERNATING) bLocation else null
-                )
+            val desired = LessonEntity(
+                id = existing?.id ?: 0,
+                academicYear = academicYear,
+                timetableTerm = timetableTerm,
+                dayOfWeek = dayOfWeek,
+                slotIndex = slotIndex,
+                mode = draft.mode,
+                weeklySubject = if (draft.mode == LessonMode.WEEKLY) weeklySubject else "",
+                weeklyTeacher = if (draft.mode == LessonMode.WEEKLY) weeklyTeacher else "",
+                weeklyLocation = if (draft.mode == LessonMode.WEEKLY) weeklyLocation else null,
+                aSubject = if (draft.mode == LessonMode.ALTERNATING) aSubject else "",
+                aTeacher = if (draft.mode == LessonMode.ALTERNATING) aTeacher else "",
+                aLocation = if (draft.mode == LessonMode.ALTERNATING) aLocation else null,
+                bSubject = if (draft.mode == LessonMode.ALTERNATING) bSubject else "",
+                bTeacher = if (draft.mode == LessonMode.ALTERNATING) bTeacher else "",
+                bLocation = if (draft.mode == LessonMode.ALTERNATING) bLocation else null
             )
+            if (existing == desired) return@withTransaction
+            dao.upsertLesson(desired)
             touchSyncDatasetMeta(LessonSyncPartition(academicYear, timetableTerm).datasetKey)
         }
     }
 
-    suspend fun syncDayTypes() {
-        val settings = dao.getSettings() ?: return
+    /**
+     * 期間内の day_types 行を再構築する。起動・復帰・生成のたびに呼ばれるため、
+     * 内容が変わった行だけを書く（無条件 upsert は同期の誤 dirty になる）。
+     * 実際に書いた行がある場合のみ true。
+     */
+    suspend fun syncDayTypes(): Boolean {
+        val settings = dao.getSettings() ?: return false
         val longBreaks = dao.getLongBreaksOnce()
         val breakRanges = longBreaks.map { it.startDate..it.endDate }
         val existing = dao.getDayTypesOnce().associateBy { it.date }
@@ -1083,12 +1175,15 @@ class SchedulerRepository(
             )
         }
 
-        dao.upsertDayTypes(rebuilt)
+        val changed = changedDayTypeRows(existing, rebuilt)
+        if (changed.isEmpty()) return false
+        dao.upsertDayTypes(changed)
         // 再構築で内容が実際に変わった場合のみメタ時刻を進める
-        // （変わっていない再構築や初回生成で相手の新しいAB表に勝たないため）。
-        if (existing.isNotEmpty() && rebuilt.any { existing[it.date] != it }) {
+        // （初回生成で相手の新しいAB表に勝たないため）。
+        if (existing.isNotEmpty()) {
             touchSyncDatasetMeta(DATASET_DAY_TYPES)
         }
+        return true
     }
 
     suspend fun generateLessons(range: ExportRange, today: LocalDate = LocalDate.now()): List<GeneratedLesson> {
@@ -1200,11 +1295,12 @@ class SchedulerRepository(
         }
     }
 
-    internal suspend fun ensureLessonRows() {
-        val settings = dao.getSettings() ?: return
+    /** 不足している授業行だけを補う。実際に書いた場合のみ true。 */
+    internal suspend fun ensureLessonRows(): Boolean {
+        val settings = dao.getSettings() ?: return false
         val activeAcademicYear = settings.activeAcademicYear.takeIf { it > 0 }
             ?: academicYearForDate(settings.termStart)
-        ensureLessonRows(activeAcademicYear, TimetableTerm.entries.toSet())
+        return ensureLessonRows(activeAcademicYear, TimetableTerm.entries.toSet())
     }
 
     private suspend fun ensureLessonRows(
@@ -1363,6 +1459,12 @@ class SchedulerRepository(
 
     suspend fun upsertTask(task: TaskEntity): TaskEntity {
         return db.withTransaction {
+            if (task.id != 0L) {
+                val existing = dao.getTaskById(task.id)
+                if (existing != null && existing.sameContentAs(task)) {
+                    return@withTransaction existing
+                }
+            }
             val persistedTask = task.copy(updatedAt = System.currentTimeMillis())
             val rowId = dao.upsertTask(persistedTask)
             touchSyncDatasetMeta(DATASET_TASKS)
@@ -1377,8 +1479,14 @@ class SchedulerRepository(
     suspend fun upsertTasks(tasks: List<TaskEntity>) {
         if (tasks.isEmpty()) return
         db.withTransaction {
+            val existingById = dao.getTasksOnce().associateBy { it.id }
+            val changed = tasks.filter { task ->
+                val existing = if (task.id != 0L) existingById[task.id] else null
+                existing == null || !existing.sameContentAs(task)
+            }
+            if (changed.isEmpty()) return@withTransaction
             val now = System.currentTimeMillis()
-            dao.upsertTasks(tasks.map { it.copy(updatedAt = now) })
+            dao.upsertTasks(changed.map { it.copy(updatedAt = now) })
             touchSyncDatasetMeta(DATASET_TASKS)
         }
     }
@@ -1405,6 +1513,7 @@ class SchedulerRepository(
 
     suspend fun deleteTask(taskId: Long) {
         db.withTransaction {
+            if (dao.getTaskById(taskId) == null) return@withTransaction
             dao.deleteTask(taskId)
             touchSyncDatasetMeta(DATASET_TASKS)
         }
@@ -1412,6 +1521,7 @@ class SchedulerRepository(
 
     suspend fun deleteTasksByLessonId(lessonId: Long) {
         db.withTransaction {
+            if (dao.getTasksByLessonId(lessonId).isEmpty()) return@withTransaction
             dao.deleteTasksByLessonId(lessonId)
             touchSyncDatasetMeta(DATASET_TASKS)
         }
@@ -1420,6 +1530,7 @@ class SchedulerRepository(
     suspend fun markTaskAsComplete(taskId: Long, completedDate: LocalDate = LocalDate.now()) {
         db.withTransaction {
             val task = dao.getTaskById(taskId) ?: return@withTransaction
+            if (task.isCompleted && task.completedDate == completedDate) return@withTransaction
             dao.upsertTask(task.copy(isCompleted = true, completedDate = completedDate, updatedAt = System.currentTimeMillis()))
             touchSyncDatasetMeta(DATASET_TASKS)
         }
@@ -1428,6 +1539,7 @@ class SchedulerRepository(
     suspend fun markTaskAsIncomplete(taskId: Long) {
         db.withTransaction {
             val task = dao.getTaskById(taskId) ?: return@withTransaction
+            if (!task.isCompleted && task.completedDate == null) return@withTransaction
             dao.upsertTask(task.copy(isCompleted = false, completedDate = null, updatedAt = System.currentTimeMillis()))
             touchSyncDatasetMeta(DATASET_TASKS)
         }
@@ -1437,6 +1549,12 @@ class SchedulerRepository(
 
     suspend fun upsertPlan(plan: PlanEntity): PlanEntity {
         return db.withTransaction {
+            if (plan.id != 0L) {
+                val existing = dao.getPlanById(plan.id)
+                if (existing != null && existing.sameContentAs(plan)) {
+                    return@withTransaction existing
+                }
+            }
             val persistedPlan = plan.copy(updatedAt = System.currentTimeMillis())
             val rowId = dao.upsertPlan(persistedPlan)
             touchSyncDatasetMeta(DATASET_PLANS)
@@ -1451,8 +1569,14 @@ class SchedulerRepository(
     suspend fun upsertPlans(plans: List<PlanEntity>) {
         if (plans.isEmpty()) return
         db.withTransaction {
+            val existingById = dao.getPlansOnce().associateBy { it.id }
+            val changed = plans.filter { plan ->
+                val existing = if (plan.id != 0L) existingById[plan.id] else null
+                existing == null || !existing.sameContentAs(plan)
+            }
+            if (changed.isEmpty()) return@withTransaction
             val now = System.currentTimeMillis()
-            dao.upsertPlans(plans.map { it.copy(updatedAt = now) })
+            dao.upsertPlans(changed.map { it.copy(updatedAt = now) })
             touchSyncDatasetMeta(DATASET_PLANS)
         }
     }
@@ -1479,6 +1603,7 @@ class SchedulerRepository(
 
     suspend fun deletePlan(planId: Long) {
         db.withTransaction {
+            if (dao.getPlanById(planId) == null) return@withTransaction
             dao.deletePlan(planId)
             touchSyncDatasetMeta(DATASET_PLANS)
         }
@@ -1486,6 +1611,7 @@ class SchedulerRepository(
 
     suspend fun deletePlansByLessonId(lessonId: Long) {
         db.withTransaction {
+            if (dao.getPlansByLessonId(lessonId).isEmpty()) return@withTransaction
             dao.deletePlansByLessonId(lessonId)
             touchSyncDatasetMeta(DATASET_PLANS)
         }
@@ -1494,6 +1620,7 @@ class SchedulerRepository(
     suspend fun markPlanAsComplete(planId: Long, completedDate: LocalDate = LocalDate.now()) {
         db.withTransaction {
             val plan = dao.getPlanById(planId) ?: return@withTransaction
+            if (plan.isCompleted && plan.completedDate == completedDate) return@withTransaction
             dao.upsertPlan(plan.copy(isCompleted = true, completedDate = completedDate, updatedAt = System.currentTimeMillis()))
             touchSyncDatasetMeta(DATASET_PLANS)
         }
@@ -1502,6 +1629,7 @@ class SchedulerRepository(
     suspend fun markPlanAsIncomplete(planId: Long) {
         db.withTransaction {
             val plan = dao.getPlanById(planId) ?: return@withTransaction
+            if (!plan.isCompleted && plan.completedDate == null) return@withTransaction
             dao.upsertPlan(plan.copy(isCompleted = false, completedDate = null, updatedAt = System.currentTimeMillis()))
             touchSyncDatasetMeta(DATASET_PLANS)
         }

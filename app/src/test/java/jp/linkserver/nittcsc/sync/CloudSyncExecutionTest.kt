@@ -10,24 +10,56 @@ import org.junit.Test
 class CloudSyncExecutionTest {
     @Test
     fun authenticationFailuresRequireUserAction() {
+        // -9 (API_ENOENT) が認証失敗を意味するのはログイン／セッション復元だけ。
         assertEquals(
             CloudSyncDisposition.PERMANENT_FAILURE,
-            cloudSyncDispositionForMegaError(-9)
+            cloudSyncDispositionForMegaError(-9, MegaOperation.LOGIN)
         )
         assertEquals(
             CloudSyncDisposition.PERMANENT_FAILURE,
-            cloudSyncDispositionForMegaError(-15)
+            cloudSyncDispositionForMegaError(-9, MegaOperation.SESSION_RESTORE)
         )
-        assertEquals(
-            CloudSyncDisposition.PERMANENT_FAILURE,
-            cloudSyncDispositionForMegaError(-26)
-        )
+        // セッション無効・2段階認証は全操作で利用者の操作が要る。
+        for (operation in MegaOperation.entries) {
+            assertEquals(
+                CloudSyncDisposition.PERMANENT_FAILURE,
+                cloudSyncDispositionForMegaError(-15, operation)
+            )
+            assertEquals(
+                CloudSyncDisposition.PERMANENT_FAILURE,
+                cloudSyncDispositionForMegaError(-26, operation)
+            )
+        }
+    }
+
+    @Test
+    fun enoentOnFileOperationsIsRetriedForRecreation() {
+        // 相手端末の削除／置き換えや古いノードツリーによる -9 は、再試行時の
+        // ランタイム再作成＋フォルダ／ファイル再作成で回復し得るため恒久失敗にしない。
+        for (operation in listOf(
+            MegaOperation.FETCH_NODES,
+            MegaOperation.CREATE_FOLDER,
+            MegaOperation.DOWNLOAD,
+            MegaOperation.UPLOAD,
+            MegaOperation.LOGOUT
+        )) {
+            assertEquals(
+                CloudSyncDisposition.RETRY,
+                cloudSyncDispositionForMegaError(-9, operation)
+            )
+        }
     }
 
     @Test
     fun networkAndUnknownFailuresAreRetried() {
-        assertEquals(CloudSyncDisposition.RETRY, cloudSyncDispositionForMegaError(-3))
-        assertEquals(CloudSyncDisposition.RETRY, cloudSyncDispositionForMegaError(null))
+        assertEquals(
+            CloudSyncDisposition.RETRY,
+            cloudSyncDispositionForMegaError(-3, MegaOperation.DOWNLOAD)
+        )
+        assertEquals(
+            CloudSyncDisposition.RETRY,
+            cloudSyncDispositionForMegaError(null, MegaOperation.UPLOAD)
+        )
     }
 
     @Test

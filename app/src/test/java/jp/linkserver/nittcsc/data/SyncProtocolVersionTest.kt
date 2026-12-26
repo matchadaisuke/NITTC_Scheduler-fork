@@ -7,10 +7,10 @@ import org.junit.Test
 
 class SyncProtocolVersionTest {
     @Test
-    fun currentProtocolVersionContractIsVersionSix() {
+    fun currentProtocolVersionContractIsVersionSeven() {
         assertEquals("syncProtocolVersion", SYNC_PROTOCOL_VERSION_KEY)
-        // calendarAutomation追加とメタ時刻の扱い変更で 5 -> 6。
-        assertEquals(6, CURRENT_SYNC_PROTOCOL_VERSION)
+        // 同一内容判定・競合検知の正規化強化で 6 -> 7。
+        assertEquals(7, CURRENT_SYNC_PROTOCOL_VERSION)
         assertTrue(CURRENT_SYNC_PROTOCOL_VERSION > LEGACY_SYNC_PROTOCOL_VERSION)
     }
 
@@ -24,7 +24,7 @@ class SyncProtocolVersionTest {
         // 旧版(4含む)はローカル/Nearby同期では明示的に拒否される。
         // MEGA経路では旧版syncPayloadを破棄しスナップショット同期で読める
         // （CloudSyncExecutionTest.incompatibleSyncPayloadIsDropped... 参照）。
-        listOf(0, 1, 2, 3, 4, 5).forEach { olderVersion ->
+        listOf(0, 1, 2, 3, 4, 5, 6).forEach { olderVersion ->
             assertThrows(IllegalArgumentException::class.java) {
                 requireCompatibleSyncProtocolVersions(
                     localVersion = CURRENT_SYNC_PROTOCOL_VERSION,

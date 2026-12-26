@@ -4,6 +4,8 @@ import jp.linkserver.nittcsc.data.CURRENT_SYNC_PROTOCOL_VERSION
 import jp.linkserver.nittcsc.data.syncProtocolVersionOrLegacy
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 internal enum class CloudSyncDisposition {
     SUCCESS,
@@ -83,12 +85,139 @@ internal fun shouldEnqueueSyncFollowUp(
     localDirty: Boolean
 ): Boolean = disposition == CloudSyncDisposition.SUCCESS && localDirty
 
-internal fun cloudSyncDispositionForMegaError(code: Int?): CloudSyncDisposition =
-    when (code) {
-        // Authentication/session errors require user action; retrying in the background is wasteful.
-        -9, -15, -26 -> CloudSyncDisposition.PERMANENT_FAILURE
-        else -> CloudSyncDisposition.RETRY
+/** 直前の成功で二重実行（ソフト同期＋WorkManager）を集約してよい時間。 */
+internal const val CLOUD_SYNC_RECENT_SUCCESS_SKIP_MS = 60_000L
+
+/**
+ * 同じトリガでソフト同期とWorkManagerが両方走ったとき、後から来た方を
+ * 直前の成功で集約してよいか。
+ *
+ * - 成功後に新たな同期要求が来ていたら（要求世代が進んでいたら）集約しない。
+ *   その要求は直前の成功では満たされていない（例: 成功後に届いた相手端末の変更）。
+ * - 未送信のローカル変更（dirty）がある場合と、手動同期など [force] の場合は集約しない。
+ * - [generationAtLastSuccess] が負値（この記録が無い旧データ）の場合は集約しない。
+ * - 壁時計が巻き戻って成功時刻が未来に見える場合も集約しない（安全側）。
+ */
+internal fun shouldSkipSyncAfterRecentSuccess(
+    nowMillis: Long,
+    lastSuccessAtMillis: Long,
+    localDirty: Boolean,
+    requestGeneration: Long,
+    generationAtLastSuccess: Long,
+    force: Boolean = false,
+    windowMs: Long = CLOUD_SYNC_RECENT_SUCCESS_SKIP_MS
+): Boolean {
+    if (force || localDirty) return false
+    if (lastSuccessAtMillis <= 0L || generationAtLastSuccess < 0L) return false
+    val ageMillis = nowMillis - lastSuccessAtMillis
+    if (ageMillis < 0L || ageMillis >= windowMs) return false
+    return requestGeneration <= generationAtLastSuccess
+}
+
+/**
+ * MEGAのノード変更通知に反応すべきか。同期フォルダ／同期ファイルに関係する
+ * 変更だけに絞り、無関係なファイル操作で同期を起こさない。
+ * [changedNodeNames] が null（変更範囲不明・ツリー全体の更新）の場合は安全側で反応する。
+ */
+internal fun shouldReactToMegaNodeChanges(
+    changedNodeNames: List<String?>?,
+    syncFolderName: String,
+    syncFileName: String
+): Boolean = changedNodeNames == null ||
+    changedNodeNames.any { it == syncFolderName || it == syncFileName }
+
+/**
+ * 自端末のアップロードで発火するノード変更通知を1回だけ吸収するための抑止。
+ * アップロード開始前に [armUntil] し、期限内に来た最初の通知だけを自己発火と
+ * みなして捨てる。相手端末の変更が先に来て吸収されても、続く自己発火通知で
+ * 同期が走って取り込めるため、取りこぼしにはならない。
+ */
+internal class SelfNodeChangeSuppressor {
+    private val armedUntilElapsedMillis = AtomicLong(0L)
+
+    /** 武装後に通知を1回吸収したか。吸収した通知が相手端末の変更だった可能性を残す。 */
+    private val consumedSinceArm = AtomicBoolean(false)
+
+    fun armUntil(elapsedMillis: Long) {
+        // 先に吸収記録を消してから武装する。逆順だと武装直後に吸収した通知の記録を消し得る。
+        consumedSinceArm.set(false)
+        armedUntilElapsedMillis.set(elapsedMillis)
     }
+
+    fun disarm() {
+        armedUntilElapsedMillis.set(0L)
+        consumedSinceArm.set(false)
+    }
+
+    /**
+     * 解除し、武装後に通知を吸収していたかを返す。
+     * アップロード失敗時は自己発火通知が来ない場合があり、吸収した通知が
+     * 相手端末の変更だと取りこぼすため、呼び出し側が再同期を積む判断に使う。
+     */
+    fun disarmAndWasConsumed(): Boolean {
+        armedUntilElapsedMillis.set(0L)
+        return consumedSinceArm.getAndSet(false)
+    }
+
+    /** 武装中の場合だけ期限を短縮する。吸収済みなら再武装しない（相手の変更を食わないため）。 */
+    fun shortenUntil(elapsedMillis: Long) {
+        while (true) {
+            val until = armedUntilElapsedMillis.get()
+            if (until <= elapsedMillis) return
+            if (armedUntilElapsedMillis.compareAndSet(until, elapsedMillis)) return
+        }
+    }
+
+    /** 期限内に武装されていれば解除して true（この通知は自己発火として捨てる）。 */
+    fun consumeIfArmed(nowElapsedMillis: Long): Boolean {
+        while (true) {
+            val until = armedUntilElapsedMillis.get()
+            if (until <= 0L || nowElapsedMillis > until) return false
+            if (armedUntilElapsedMillis.compareAndSet(until, 0L)) {
+                consumedSinceArm.set(true)
+                return true
+            }
+        }
+    }
+}
+
+/** MEGA操作の種別。同じエラーコードでも操作によって恒久失敗か再試行かが変わる。 */
+internal enum class MegaOperation {
+    LOGIN,
+    SESSION_RESTORE,
+    FETCH_NODES,
+    CREATE_FOLDER,
+    DOWNLOAD,
+    UPLOAD,
+    LOGOUT
+}
+
+/**
+ * MEGAエラーコードの分類。
+ *
+ * - -15 (API_ESID: セッション無効) と -26 (2段階認証が必要) は利用者の操作が
+ *   要るため全操作で恒久失敗。
+ * - -9 (API_ENOENT: 対象が見つからない) は操作で意味が違う。ログイン／
+ *   セッション復元では認証情報・セッションが無効なので恒久失敗だが、
+ *   ファイル一覧取得・フォルダ作成・ダウンロード・アップロードでは
+ *   「相手端末が削除／置き換えた」「ノードツリーが古い」等の一時的状態であり、
+ *   再試行すればランタイム再作成（fastLogin＋fetchNodes）後にフォルダ／
+ *   ファイルの再作成経路へ入れるため RETRY にする。
+ */
+internal fun cloudSyncDispositionForMegaError(
+    code: Int?,
+    operation: MegaOperation
+): CloudSyncDisposition = when (code) {
+    -15, -26 -> CloudSyncDisposition.PERMANENT_FAILURE
+    -9 -> when (operation) {
+        MegaOperation.LOGIN, MegaOperation.SESSION_RESTORE ->
+            CloudSyncDisposition.PERMANENT_FAILURE
+        MegaOperation.FETCH_NODES, MegaOperation.CREATE_FOLDER,
+        MegaOperation.DOWNLOAD, MegaOperation.UPLOAD, MegaOperation.LOGOUT ->
+            CloudSyncDisposition.RETRY
+    }
+    else -> CloudSyncDisposition.RETRY
+}
 
 internal fun nextCloudDirtyTimestamp(nowMillis: Long, previousMillis: Long): Long =
     maxOf(nowMillis, previousMillis + 1L)
@@ -141,6 +270,21 @@ internal fun buildCloudEnvelope(
         put("syncPayloadSha256", sha256(syncPayloadCopy.toString()))
     }.toString(2)
 }
+
+/** 未来バージョンの同期ファイルを読めないときの表示。破損と区別して更新を案内する。 */
+internal const val CLOUD_SYNC_UPDATE_REQUIRED_MESSAGE =
+    "MEGA上の同期ファイルは新しいバージョンのアプリで作成されています。アプリを更新してください"
+
+/**
+ * 同期ファイルが、このアプリより新しい envelope バージョンで書かれているか。
+ * [parseCloudRemote] は安全側で null を返すため、破損と区別して
+ * 「アプリを更新してください」と表示するために使う。
+ */
+internal fun isFutureCloudEnvelope(text: String): Boolean = runCatching {
+    val root = JSONObject(text)
+    root.optString("schema") == CLOUD_ENVELOPE_SCHEMA &&
+        root.optInt("version", 2) > CURRENT_CLOUD_ENVELOPE_VERSION
+}.getOrDefault(false)
 
 internal fun parseCloudRemote(text: String): CloudRemoteSnapshot? = runCatching {
     val root = JSONObject(text)
@@ -217,32 +361,8 @@ internal fun chooseCloudSnapshot(
     }
 }
 
-/**
- * 同期内容の同一判定用に、キー順と揮発フィールド（exportedAt）を除いた正規形を作る。
- * 取り込み直後の誤dirtyで同一内容を再アップロードし、相手端末と無限ピンポンするのを防ぐ。
- */
-internal fun canonicalSyncPayload(payload: JSONObject): String {
-    val copy = JSONObject(payload.toString())
-    copy.remove("exportedAt")
-    return canonicalJsonValue(copy)
-}
-
-internal fun isSameSyncContent(localPayload: JSONObject, remotePayload: String): Boolean =
-    runCatching {
-        canonicalSyncPayload(localPayload) == canonicalSyncPayload(JSONObject(remotePayload))
-    }.getOrDefault(false)
-
-private fun canonicalJsonValue(value: Any?): String = when (value) {
-    null, JSONObject.NULL -> "null"
-    is JSONObject -> value.keys().asSequence().sorted().joinToString(",", "{", "}") { key ->
-        JSONObject.quote(key) + ":" + canonicalJsonValue(value.opt(key))
-    }
-    is org.json.JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { index ->
-        canonicalJsonValue(value.opt(index))
-    }
-    is String -> JSONObject.quote(value)
-    else -> value.toString()
-}
+// 同期内容の同一判定（canonicalSyncSnapshot / isSameSyncContent /
+// isSameSyncEnvelopeContent）は SyncContentCanonical.kt にある。
 
 /**
  * この端末で無効化したカテゴリについて、クラウド上の相手データをそのまま引き継ぐ。
