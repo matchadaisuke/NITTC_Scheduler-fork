@@ -8,6 +8,8 @@ import jp.linkserver.nittcsc.logic.importedExamTimetableEnabled
 import jp.linkserver.nittcsc.logic.academicYearForDate
 import jp.linkserver.nittcsc.sync.SyncCategory
 import jp.linkserver.nittcsc.sync.SyncCategoryPreferences
+import jp.linkserver.nittcsc.sync.isLegacySyncDatasetContentHash
+import jp.linkserver.nittcsc.sync.syncDatasetContentHash
 import java.time.DayOfWeek
 import java.time.LocalDate
 
@@ -455,7 +457,7 @@ internal class SchedulerDataTransfer(
             // 自端末値との差分を「自分の設定変更」と誤認してメタ時刻が進んでしまう。
             val settingsJson = exportedSettingsJson(settings).also(::removeDeviceLocalSettings)
             root.put(DATASET_SETTINGS, settingsJson)
-            touchMetaIfContentChanged(DATASET_SETTINGS, settingsJson.toString(), meta)
+            touchMetaIfContentChanged(DATASET_SETTINGS, settingsJson, meta)
         }
         val exclusionsJson = org.json.JSONArray().also { arr ->
             dao.getLessonNotificationExclusionsOnce().forEach { exclusion ->
@@ -469,7 +471,7 @@ internal class SchedulerDataTransfer(
         }
         root.put(DATASET_NOTIFICATION_EXCLUSIONS, exclusionsJson)
         touchMetaIfContentChanged(
-            DATASET_NOTIFICATION_EXCLUSIONS, exclusionsJson.toString(), meta
+            DATASET_NOTIFICATION_EXCLUSIONS, exclusionsJson, meta
         )
 
         root.put(
@@ -521,24 +523,28 @@ internal class SchedulerDataTransfer(
      * 前回export時の内容ハッシュと比較し、変わっていればメタ時刻を進める。
      * 初回はハッシュを記録するだけで時刻は進めない（初期状態が勝たないため）。
      */
-    private fun recordDatasetContentHash(datasetKey: String, content: String) {
+    private fun recordDatasetContentHash(datasetKey: String, content: Any?) {
         val context = repository.appContext ?: return
+        // 文字列ハッシュはキー順・既定値の明示有無で変わり、受信内容を
+        // 記録しても再exportで一致しなかった。正規形ハッシュで記録する。
         context.getSharedPreferences("sync_dataset_hashes", android.content.Context.MODE_PRIVATE)
-            .edit().putString(datasetKey, content.hashCode().toString()).apply()
+            .edit().putString(datasetKey, syncDatasetContentHash(datasetKey, content)).apply()
     }
 
     private suspend fun touchMetaIfContentChanged(
         datasetKey: String,
-        content: String,
+        content: Any?,
         meta: org.json.JSONObject,
     ) {
         val context = repository.appContext ?: return
         val prefs = context.getSharedPreferences("sync_dataset_hashes", android.content.Context.MODE_PRIVATE)
-        val hash = content.hashCode().toString()
+        val hash = syncDatasetContentHash(datasetKey, content)
         val previous = prefs.getString(datasetKey, null)
         if (previous == hash) return
         prefs.edit().putString(datasetKey, hash).apply()
-        if (previous == null) return
+        // 旧形式ハッシュ（hashCode文字列）からの移行直後は形式差で必ず
+        // 不一致になるため、初回記録と同様にメタ時刻を進めない。
+        if (previous == null || isLegacySyncDatasetContentHash(previous)) return
         repository.touchSyncDatasetMeta(datasetKey)
         val updatedAt = dao.getAllSyncDatasetMeta()
             .firstOrNull { it.datasetKey == datasetKey }?.lastUpdatedAt ?: 0L
@@ -592,10 +598,22 @@ internal class SchedulerDataTransfer(
             removeDisabledDatasets(it, snapshotKeys = false)
         }
         val settings = dao.getSettings()
-        // 時間割パーティションを受け取らない場合（無効化・送信側省略）と、
-        // settings 自体を受け取る場合は後期開始日の事前一致を要求しない。
+        // 後期開始日の免除条件はマージ前検証（requireMatchingSecondTermStart）と
+        // 同じ述語を使う。送信側の excludedDatasets に加え、受信側で無効化した
+        // カテゴリも免除対象にする。特に settings 無効化時は、ペイロードから
+        // settings が除去された後でも免除しないと、後期開始日が違うだけで
+        // 全データセットがロールバックし続ける恒常失敗になる。
+        // settingsCarried は「除去後に残り実際に適用される settings」を見る
+        // （acceptSettings=false で除去された settings は後期開始日を更新しない）。
+        val excludedDatasets = payload.excludedSyncDatasets() + buildSet {
+            if (!isDatasetEnabled(DATASET_LESSONS)) add(DATASET_LESSONS)
+            if (!isDatasetEnabled(DATASET_SETTINGS)) add(DATASET_SETTINGS)
+        }
         if (payload.lessonPartitionKeys().isNotEmpty() &&
-            !payload.has(DATASET_SETTINGS)
+            !isSecondTermStartMismatchExempt(
+                excludedDatasets = excludedDatasets,
+                settingsCarried = payload.has(DATASET_SETTINGS)
+            )
         ) {
             require(
                 payload.optString(SECOND_TERM_START_SYNC_KEY) ==
@@ -843,7 +861,7 @@ internal class SchedulerDataTransfer(
         payload.optJSONObject(DATASET_SETTINGS)?.let { obj ->
             touchedDatasets += DATASET_SETTINGS
             // 受信内容を次回exportで「自分の変更」と誤認しないようハッシュを合わせる。
-            recordDatasetContentHash(DATASET_SETTINGS, obj.toString())
+            recordDatasetContentHash(DATASET_SETTINGS, obj)
             val existing = dao.getSettings()
             val imported = runCatching {
                 importedSettingsEntity(obj, CURRENT_EXPORT_VERSION, existing?.hfToken)
@@ -867,7 +885,7 @@ internal class SchedulerDataTransfer(
 
         payload.optJSONArray(DATASET_NOTIFICATION_EXCLUSIONS)?.let { arr ->
             touchedDatasets += DATASET_NOTIFICATION_EXCLUSIONS
-            recordDatasetContentHash(DATASET_NOTIFICATION_EXCLUSIONS, arr.toString())
+            recordDatasetContentHash(DATASET_NOTIFICATION_EXCLUSIONS, arr)
             dao.deleteAllLessonNotificationExclusions()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -1325,7 +1343,7 @@ internal class SchedulerDataTransfer(
             if (settingsEntity != null && isDatasetEnabled(DATASET_SETTINGS)) {
                 val settingsJson = exportedSettingsJson(settingsEntity)
                     .also(::removeDeviceLocalSettings)
-                recordDatasetContentHash(DATASET_SETTINGS, settingsJson.toString())
+                recordDatasetContentHash(DATASET_SETTINGS, settingsJson)
                 if (!fromCloudSnapshot) {
                     repository.touchSyncDatasetMeta(DATASET_SETTINGS)
                 }
@@ -1344,7 +1362,7 @@ internal class SchedulerDataTransfer(
                         }
                 }
                 recordDatasetContentHash(
-                    DATASET_NOTIFICATION_EXCLUSIONS, exclusionsJson.toString()
+                    DATASET_NOTIFICATION_EXCLUSIONS, exclusionsJson
                 )
                 if (!fromCloudSnapshot) {
                     repository.touchSyncDatasetMeta(DATASET_NOTIFICATION_EXCLUSIONS)

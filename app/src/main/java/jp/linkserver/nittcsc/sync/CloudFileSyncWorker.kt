@@ -172,20 +172,6 @@ class CloudFileSyncWorker(
             }
         }
 
-        /** 実行中Workの後ろに1回だけ追加する。 */
-        fun enqueueFollowUp(context: Context) {
-            val appContext = context.applicationContext
-            synchronized(requestLock) {
-                immediateWorkQueuedOrRunning = true
-                try {
-                    enqueueLocked(appContext, followUpDepth = 1)
-                } catch (error: Throwable) {
-                    immediateWorkQueuedOrRunning = false
-                    throw error
-                }
-            }
-        }
-
         private fun enqueueLocked(context: Context, followUpDepth: Int) {
             val request = OneTimeWorkRequestBuilder<CloudFileSyncWorker>()
                 .setConstraints(
@@ -212,13 +198,17 @@ class CloudFileSyncWorker(
         private fun recordSyncRequestLocked(context: Context): Long {
             val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val generation = preferences.getLong(KEY_REQUEST_GENERATION, 0L) + 1L
-            // apply() で十分: メモリ上は即時反映され、プロセス終了時は
-            // WorkManagerに残ったWork自体が再実行されて最新状態を読む。
-            preferences.edit().putLong(KEY_REQUEST_GENERATION, generation).apply()
+            // commit() で永続化する。apply() だとプロセス終了で世代だけ失われ、
+            // WorkManagerに残ったWorkが再実行されても、直前成功の集約判定で
+            // 「成功後に来た要求」と分からず集約されて取りこぼす。
+            if (!preferences.edit().putLong(KEY_REQUEST_GENERATION, generation).commit()) {
+                Log.w(TAG, "sync request generation could not be persisted")
+            }
             return generation
         }
 
-        private fun currentRequestGeneration(context: Context): Long = runCatching {
+        /** 現在の即時同期の要求世代。直前成功による二重実行の集約判定にも使う。 */
+        internal fun currentRequestGeneration(context: Context): Long = runCatching {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getLong(KEY_REQUEST_GENERATION, 0L)
         }.getOrDefault(0L)

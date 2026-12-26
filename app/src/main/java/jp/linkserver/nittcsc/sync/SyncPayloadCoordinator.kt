@@ -20,9 +20,11 @@ internal class SyncPayloadCoordinator {
         val conflicts = mutableListOf<SyncConflict>()
 
         commonDatasets(localPayload, remotePayload).forEach { key ->
-            val localContent = localPayload.opt(key)?.toString() ?: ""
-            val remoteContent = remotePayload.opt(key)?.toString() ?: ""
-            if (localContent == remoteContent) return@forEach
+            // 文字列比較ではキー順・配列順・空文字/欠落・発行元差だけで
+            // 競合扱いになるため、正規形で比較する。
+            if (isSameSyncDatasetContent(key, localPayload.opt(key), remotePayload.opt(key))) {
+                return@forEach
+            }
 
             val localUpdatedAt = metadataTimestamp(localPayload, key)
             val remoteUpdatedAt = metadataTimestamp(remotePayload, key)

@@ -21,6 +21,7 @@ import jp.linkserver.nittcsc.logic.isSchedulePresetAutoSwitchOptedIn
 import jp.linkserver.nittcsc.sync.CloudFileSyncManager
 import jp.linkserver.nittcsc.sync.SyncCategory
 import jp.linkserver.nittcsc.sync.SyncCategoryPreferences
+import jp.linkserver.nittcsc.sync.syncDatasetContentHash
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -294,7 +295,9 @@ object CalendarScheduleAutoSwitch {
                 .edit()
                 .putString(
                     SchedulerRepository.DATASET_SETTINGS,
-                    settingsJson.toString().hashCode().toString(),
+                    syncDatasetContentHash(
+                        SchedulerRepository.DATASET_SETTINGS, settingsJson
+                    ),
                 )
                 .apply()
         }
